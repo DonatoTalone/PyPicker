@@ -18,3 +18,7 @@ tests
 doc/icon/Logo_PyPicker.svg
 .pytest_cache
 test_read.spec
+
+# Agent working files
+AGENTS.md
+SPEC.md

@@ -1402,6 +1402,9 @@ class SeismicPickerQT(QMainWindow):
         self.group_sel = QComboBox()
         self.group_sel.setToolTip("Select channel group or event for current station")
         self.group_sel.setVisible(False)
+        self.comp_sel = QComboBox()
+        self.comp_sel.setToolTip("Component shown in All Stations mode")
+        self.comp_sel.setVisible(False)
         self.sta_count_label = QLabel("0/0")
         self.sta_count_label.setStyleSheet("font-weight: bold; color: #2746ae;")
 
@@ -1412,6 +1415,7 @@ class SeismicPickerQT(QMainWindow):
 
         sta_layout.addWidget(self.sta_sel, 1)
         sta_layout.addWidget(self.group_sel, 1)
+        sta_layout.addWidget(self.comp_sel, 1)
         sta_layout.addWidget(self.sta_count_label)
         sta_layout.addWidget(self.btn_remove_sta)
         left_sidebar.addLayout(sta_layout)
@@ -1677,6 +1681,9 @@ class SeismicPickerQT(QMainWindow):
         self.view_mode.currentIndexChanged.connect(self._on_view_mode_changed)
         self.sta_sel.currentIndexChanged.connect(self._on_station_changed)
         self.group_sel.currentIndexChanged.connect(self._on_group_changed)
+        self.comp_sel.currentIndexChanged.connect(
+            lambda: self.update_plots(reset_zoom=True)
+        )
         self.view_wave.toggled.connect(lambda: self.update_plots(reset_zoom=True))
         self.spec_scale.currentIndexChanged.connect(self.update_plots)
         self.color_mode.currentIndexChanged.connect(self.update_plots)
@@ -1838,6 +1845,34 @@ class SeismicPickerQT(QMainWindow):
         for w in (self.view_wave, self.view_spec, self.spec_scale):
             w.setEnabled(not detail)  # not used in Focus Mode
         self.group_sel.setEnabled(not all_stations)
+        # In All Stations mode the component selector replaces the group selector
+        self.comp_sel.setVisible(all_stations and self.comp_sel.count() > 0)
+        if all_stations:
+            self.group_sel.setVisible(False)
+        else:
+            self.group_sel.setVisible(self.group_sel.count() > 1)
+
+    @staticmethod
+    def _component_of(tr):
+        """Component code of a trace: last character of its channel."""
+        cha = (getattr(tr.stats, "channel", "") or "").strip().upper()
+        return cha[-1] if cha else "?"
+
+    def _update_component_selector(self):
+        """Fill the All Stations component combo from the loaded data."""
+        prev = self.comp_sel.currentData()
+        comps = {self._component_of(tr) for tr in self.original_stream}
+        order = {c: i for i, c in enumerate("ZNE123RT")}
+        comps = sorted(comps, key=lambda c: (order.get(c, len(order)), c))
+
+        self.comp_sel.blockSignals(True)
+        self.comp_sel.clear()
+        for c in comps:
+            self.comp_sel.addItem(f"Comp. {c}", c)
+        idx = self.comp_sel.findData(prev) if prev is not None else -1
+        self.comp_sel.setCurrentIndex(idx if idx >= 0 else (0 if comps else -1))
+        self.comp_sel.blockSignals(False)
+        self._sync_view_widgets()
 
     def setup_shortcuts(self):
         """Map keyboard shortcuts based on config.json."""
@@ -2344,6 +2379,10 @@ class SeismicPickerQT(QMainWindow):
             self.group_sel.blockSignals(False)
             self._preferred_channel_group = None
             self._preferred_event_key = None
+            self.comp_sel.blockSignals(True)
+            self.comp_sel.clear()
+            self.comp_sel.setVisible(False)
+            self.comp_sel.blockSignals(False)
             self.table.setRowCount(0)
             if hasattr(self, "phase_diff_text"):
                 self.update_phase_differences()
@@ -2380,6 +2419,7 @@ class SeismicPickerQT(QMainWindow):
             
         self.sta_sel.blockSignals(False)
         self._update_group_selector()
+        self._update_component_selector()
 
         # Auto-fill missing station coordinates from configured FDSN client
         if self.original_stream:
@@ -2565,8 +2605,8 @@ class SeismicPickerQT(QMainWindow):
             for lbl, data in items:
                 self.group_sel.addItem(lbl, data)
 
-            self.group_sel.setVisible(True)
             all_stations = self.view_mode.currentText() == "All Stations"
+            self.group_sel.setVisible(not all_stations)
             self.group_sel.setEnabled(not all_stations)
 
             target_idx = 1
@@ -2774,8 +2814,22 @@ class SeismicPickerQT(QMainWindow):
                 )
                 return
         else:
+            comp = self.comp_sel.currentData()
+            filter_comp = comp is not None
+
+            def _keep(st):
+                return Stream([t for t in st if self._component_of(t) == comp])
+
+            # With normalize, traces of a station/instrument share one factor:
+            # preprocess the whole stream (cached) and filter afterwards.
+            if filter_comp and not params.get("normalize"):
+                raw_st = _keep(self.original_stream)
+            else:
+                raw_st = self.original_stream
             try:
-                proc_st = self._get_preprocessed_stream(self.original_stream, params)
+                proc_st = self._get_preprocessed_stream(raw_st, params)
+                if filter_comp and params.get("normalize"):
+                    proc_st = _keep(proc_st)
             except Exception as exc:
                 logger.exception("Error in pre-processing signals")
                 QMessageBox.critical(
@@ -2786,7 +2840,8 @@ class SeismicPickerQT(QMainWindow):
                 return
 
             self.sta_count_label.setText("All")
-            total_h = (len(proc_st) * 150) + (len(self.stations) * 40)
+            n_sta = len({t.stats.station for t in proc_st})
+            total_h = (len(proc_st) * 150) + (n_sta * 40)
 
         traces_by_station = {}
         for trace in proc_st:

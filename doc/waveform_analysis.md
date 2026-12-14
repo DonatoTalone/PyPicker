@@ -54,6 +54,15 @@ Preprocessing is applied in real time to in-memory copies, preserving raw trace 
 - **Demean**: Removes trace mean offset ($\bar{x}$).
 - **Detrend**: Removes linear trends.
 - **Normalize**: Scales components based on the shared maximum absolute amplitude across all channels of that station, maintaining accurate relative component amplitudes.
+- **Align traces**: Draws the traces on a common time axis. Files downloaded from FDSN services often
+  start at slightly different times on each component (whole miniSEED records are returned: differences
+  of a few seconds are common). By default each panel starts at the first sample of its own trace, so
+  components that started at different times appear shifted with respect to each other (the picks are
+  always placed at their correct absolute time, hence at different positions on such panels). With
+  **Align traces** checked, the time zero of the panels is the start of the earliest trace (of the
+  station in *Single Station* and *Focus Mode*, of all the loaded traces overlapping in time in
+  *All Stations*) and every trace is shifted to its absolute time: the same instant falls at the same
+  position on every panel. The data are not cut or padded; filtering and spectra are unaffected.
 - **Filtering**:
   - **None**: Displays unfiltered data (with optional cosine tapering).
   - **BandPass (f1 and f2)**: Zero-phase Butterworth filter between low threshold `f1` and high threshold `f2`.

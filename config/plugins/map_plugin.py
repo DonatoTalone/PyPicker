@@ -55,6 +55,9 @@ class MapDialog(QDialog):
 
     location_updated = pyqtSignal(float, float, float, object)
 
+    # Beachball diameter on screen (points); constant regardless of zoom
+    FM_BEACHBALL_SIZE_PT = 26
+
     def __init__(self, stream=None, parent=None, client_name=None):
         super().__init__(parent)
         self.setWindowTitle("PyPicker - Seismic Network & Event Map")
@@ -569,19 +572,26 @@ class MapDialog(QDialog):
                     else:
                         fm_sdr = fm_data
                     
-                    # Compute beachball size proportional to map extent
-                    map_span = max(abs(extent[1] - extent[0]), abs(extent[3] - extent[2]))
-                    bb_width = max(0.08 * map_span, 0.05)
+                    # Fixed on-screen size (points), like the epicenter star:
+                    # patches are built in inches around (0, 0) and drawn with
+                    # the figure DPI transform, offset to the epicenter in data
+                    # coordinates, so the size does not change with zoom.
                     bb = beach(
                         fm_sdr,
-                        xy=(evlo, evla),
-                        width=bb_width,
-                        linewidth=1.2,
+                        xy=(0.0, 0.0),
+                        width=self.FM_BEACHBALL_SIZE_PT / 72.0,
+                        linewidth=1.0,
                         facecolor="#16a085",
                         edgecolor="#2c3e50",
                         zorder=9,
                     )
-                    self.ax.add_collection(bb)
+                    x_ev, y_ev = self.ax.projection.transform_point(  # ty: ignore[unresolved-attribute]
+                        evlo, evla, ccrs.PlateCarree()
+                    )
+                    bb.set_transform(self.fig.dpi_scale_trans)
+                    bb.set_offsets([[x_ev, y_ev]])
+                    bb.set_offset_transform(self.ax.transData)
+                    self.ax.add_collection(bb, autolim=False)
                 except Exception as fm_err:  # noqa: BLE001
                     logger.warning(f"Failed to plot focal mechanism on map: {fm_err}")
 

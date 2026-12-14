@@ -1378,6 +1378,7 @@ class SeismicPickerQT(QMainWindow):
         self.stations = []
         self.current_event_id = None
         self._scalo_cache = {}
+        self._x_refs = {}  # panel time zero per trace when "Align traces" is on (_time_refs)
         self._proc_cache = {}
         self._theo_cache = None
         self._hypo71_location = None
@@ -1649,6 +1650,12 @@ class SeismicPickerQT(QMainWindow):
         right_sidebar.addWidget(self.rmmean)
         right_sidebar.addWidget(self.detrend)
         right_sidebar.addWidget(self.normalize)
+        self.align_traces = QCheckBox("Align traces")
+        self.align_traces.setToolTip(
+            "Common time axis: traces starting at different times are shifted to their absolute time"
+        )
+        self.align_traces.setChecked(self.config.get("defaults", {}).get("align_traces", False))
+        right_sidebar.addWidget(self.align_traces)
 
         right_sidebar.addWidget(QLabel("<b>Filter:</b>"))
         self.filt_sel = QComboBox()
@@ -1802,6 +1809,7 @@ class SeismicPickerQT(QMainWindow):
         self.rmmean.stateChanged.connect(self._on_filter_changed)
         self.detrend.stateChanged.connect(self._on_filter_changed)
         self.normalize.stateChanged.connect(self._on_filter_changed)
+        self.align_traces.stateChanged.connect(lambda: self.update_plots(reset_zoom=True))
         self.filt_sel.currentIndexChanged.connect(self._on_filter_changed)
         self.f_low.valueChanged.connect(self._on_freq_changed)
         self.f_high.valueChanged.connect(self._on_freq_changed)
@@ -2937,6 +2945,7 @@ class SeismicPickerQT(QMainWindow):
             old_view_range = self.plots[0].viewRange()
         self.cancel_spectrum_window_selection()
         self._spec_window_marks = []  # the plots holding them are about to be destroyed
+        self._x_refs = {}
         self.win.clear()  # ty: ignore[unresolved-attribute]
         self.plots = []
         if not self.original_stream or not self.stations:
@@ -3038,6 +3047,9 @@ class SeismicPickerQT(QMainWindow):
                     seen_sta.add(sta_name)
 
         self.win.setMinimumHeight(max(total_h, 300))
+        # Reference on every component (raw traces, same keys): changing the component
+        # selector keeps the time zero
+        self._x_refs = self._time_refs(raw_target_st if mode == "Single Station" else self.original_stream)
         first_p = None
         current_row = 0
 
@@ -3144,6 +3156,37 @@ class SeismicPickerQT(QMainWindow):
 
                 self.plots.append(p)
 
+    def _time_refs(self, traces):
+        """Common time zero of the panels when "Align traces" is checked.
+
+        Traces overlapping in time form a group (one event); every trace of a group is drawn
+        from the start of the earliest one. Returns {(id, start ns): reference UTCDateTime},
+        empty when the option is off (each panel starts at its own trace).
+        """
+        refs = {}
+        if not self.align_traces.isChecked():
+            return refs
+        group, g_start, g_end = [], None, None
+        for tr in sorted(traces, key=lambda t: t.stats.starttime) + [None]:
+            if tr is None or (group and tr.stats.starttime > g_end):
+                for t in group:
+                    refs[(t.id, t.stats.starttime.ns)] = g_start
+                group, g_start, g_end = [], None, None
+                if tr is None:
+                    break
+            if not group:
+                g_start, g_end = tr.stats.starttime, tr.stats.endtime
+            g_end = max(g_end, tr.stats.endtime)
+            group.append(tr)
+        return refs
+
+    def _x_origin(self, tr):
+        "(time of x = 0, x where the trace starts) of the panel of `tr`"
+        ref = getattr(self, "_x_refs", {}).get((tr.id, tr.stats.starttime.ns))
+        if ref is None:
+            return tr.stats.starttime, 0.0
+        return ref, float(tr.stats.starttime - ref)
+
     def _trace_color(self, chan):
         "Colour of a channel according to the Color Mode combo"
         chan = chan.upper()
@@ -3158,6 +3201,7 @@ class SeismicPickerQT(QMainWindow):
     def _plot_waveform(self, p, tr, color, theo_arrs, old_view_range=None, normalized=False):
         "Time-domain trace on plot `p`, with its picks"
         dur = tr.stats.npts * tr.stats.delta
+        ref, x_off = self._x_origin(tr)
         data_token = (id(tr.data), tr.stats.npts)
         cached_absmax = getattr(tr, "_cached_absmax", None)
         if cached_absmax is None or cached_absmax[0] != data_token:
@@ -3175,14 +3219,14 @@ class SeismicPickerQT(QMainWindow):
             data_max = cached_absmax[1]
         p.setLimits(
             xMin=0,
-            xMax=dur,
+            xMax=x_off + dur,
             yMin=-data_max * 10,
             yMax=data_max * 10,
         )
         if old_view_range is not None:
             p.setXRange(old_view_range[0][0], old_view_range[0][1], padding=0)
         else:
-            p.setXRange(0, dur, padding=0)
+            p.setXRange(0, x_off + dur, padding=0)
         if normalized:
             p.setYRange(-1, 1)
         else:
@@ -3200,7 +3244,7 @@ class SeismicPickerQT(QMainWindow):
         p.addItem(zero_line)
 
         p.plot(
-            times,
+            times + x_off if x_off else times,
             tr.data,
             pen=pg.mkPen(color, width=1.2),
             autoDownsample=True,
@@ -3210,7 +3254,8 @@ class SeismicPickerQT(QMainWindow):
         p.meta = {
             "sta": tr.stats.station,
             "cha": tr.stats.channel,
-            "st": tr.stats.starttime,
+            "st": ref,
+            "x_off": x_off,
             "dur": dur,
             "trace_key": self._trace_key(tr),
             "event_key": self._trace_event_key_lookup.get(self._trace_key(tr)),
@@ -3221,6 +3266,7 @@ class SeismicPickerQT(QMainWindow):
     def _draw_picks(self, p, tr, theo_arrs):
         "Existing picks and theoretical arrivals of `tr` on plot `p`"
         dur = tr.stats.npts * tr.stats.delta
+        ref, x_off = self._x_origin(tr)
 
         y_max = 1.0
         if hasattr(p, "viewRange"):
@@ -3241,6 +3287,8 @@ class SeismicPickerQT(QMainWindow):
         if hasattr(p, "meta"):
             p.meta["event_key"] = event_key
             p.meta["dur"] = dur
+            p.meta["st"] = ref
+            p.meta["x_off"] = x_off
             p.meta["trace_key"] = trace_key
             p.meta["trace_id_start"] = trace_id_start
 
@@ -3275,8 +3323,8 @@ class SeismicPickerQT(QMainWindow):
                 picks_to_draw = fallback_picks
 
             for pk, pick_time, color in picks_to_draw:
-                t_rel = pick_time - tr.stats.starttime
-                if 0 <= t_rel <= dur:
+                t_rel = pick_time - ref
+                if x_off <= t_rel <= x_off + dur:
                     self._add_visual_pick(
                         p,
                         t_rel,
@@ -3289,8 +3337,8 @@ class SeismicPickerQT(QMainWindow):
         # Draw theoretical arrivals
         if tr.stats.station in theo_arrs:
             for ph, arr_time in theo_arrs[tr.stats.station].items():
-                t_rel = arr_time - tr.stats.starttime
-                if 0 <= t_rel <= dur:
+                t_rel = arr_time - ref
+                if x_off <= t_rel <= x_off + dur:
                     ph_u = ph.upper()
                     if ph_u.startswith("P"):
                         t_col = QColor(46, 204, 113, 140)
@@ -3354,6 +3402,7 @@ class SeismicPickerQT(QMainWindow):
             return
 
         theo_arrs = self._get_theoretical_arrivals()
+        self._x_refs = self._time_refs(raw_st)  # all components: same zero when switching
 
         self.win.setMinimumHeight(max(len(blocks) * (3 * 150 + 40), 300))
         duration = self.scalo_duration.value()
@@ -3414,7 +3463,11 @@ class SeismicPickerQT(QMainWindow):
         if old_view_range is not None:
             first_p.setXRange(old_view_range[0][0], old_view_range[0][1], padding=0)  # ty: ignore[unresolved-attribute]
         else:
-            first_p.setXRange(0, blocks[0][0].stats.npts * blocks[0][0].stats.delta, padding=0)  # ty: ignore[unresolved-attribute]
+            if self._x_refs:
+                x_end = max(self._x_origin(raw)[1] + raw.stats.npts * raw.stats.delta for raw, _d, _p in blocks)
+            else:
+                x_end = blocks[0][0].stats.npts * blocks[0][0].stats.delta
+            first_p.setXRange(0, x_end, padding=0)  # ty: ignore[unresolved-attribute]
 
     def _add_inner_axis_label(self, p, text):
         """X axis label drawn inside the plot, bottom right.
@@ -3451,6 +3504,7 @@ class SeismicPickerQT(QMainWindow):
 
         # Rows are evenly spaced in log10(f): the Y axis is log10(f) with ticks in Hz
         dur = tr.stats.npts * tr.stats.delta
+        _ref, x_off = self._x_origin(tr)
         y = np.log10(freqs)
         dy = (y[-1] - y[0]) / (len(y) - 1)
 
@@ -3458,7 +3512,7 @@ class SeismicPickerQT(QMainWindow):
         img.setImage(db.T, autoLevels=False)  # (n_time, n_freq): x = time, y = frequency
         img.setLevels(levels)
         img.setLookupTable(utils.jet_colormap())
-        img.setRect(QRectF(0, y[0] - dy / 2, width, (y[-1] - y[0]) + dy))
+        img.setRect(QRectF(x_off, y[0] - dy / 2, width, (y[-1] - y[0]) + dy))
         p.addItem(img)
 
         # Frequencies of interest: tick labels and thin horizontal guide lines
@@ -3469,12 +3523,12 @@ class SeismicPickerQT(QMainWindow):
         p.setLabel("left", "Wavelet frequency (Hz)")
 
         # The view starts exactly at the lowest frequency (1 Hz)
-        p.setLimits(xMin=0, xMax=dur, yMin=y[0], yMax=y[-1] + dy / 2)
+        p.setLimits(xMin=0, xMax=x_off + dur, yMin=y[0], yMax=y[-1] + dy / 2)
         p.setYRange(y[0], y[-1] + dy / 2, padding=0)
         if old_view_range is not None:
             p.setXRange(old_view_range[0][0], old_view_range[0][1], padding=0)
         else:
-            p.setXRange(0, dur, padding=0)
+            p.setXRange(0, x_off + dur, padding=0)
 
         p.pick_items = []
         p.is_scalogram = True  # picks drawn in black/grey: the colormap would hide them
@@ -3504,7 +3558,7 @@ class SeismicPickerQT(QMainWindow):
             "cha_source": target_p.meta["cha"],
             "phase": phase,
             "abs_t": str(pick_abs_time),
-            "t_rel": mouse_point.x(),
+            "t_rel": mouse_point.x() - target_p.meta.get("x_off", 0.0),
             "polarity": self.polarity_sel.currentText(),
             "onset": self.onset_sel.currentText(),
         }
@@ -3528,7 +3582,8 @@ class SeismicPickerQT(QMainWindow):
             if start_time is None:
                 continue
             center = float(pick_abs_time - start_time)
-            if duration is not None and not (0.0 <= center <= float(duration)):
+            x_off = meta.get("x_off", 0.0)
+            if duration is not None and not (x_off <= center <= x_off + float(duration)):
                 continue
             pick_item = pg.LinearRegionItem(
                 values=[center, center],
@@ -3678,8 +3733,9 @@ class SeismicPickerQT(QMainWindow):
     @staticmethod
     def _clamp_to_plot(plot, x):
         dur = plot.meta.get("dur")
-        x = max(0.0, float(x))
-        return min(x, float(dur)) if dur is not None else x
+        x_off = plot.meta.get("x_off", 0.0)
+        x = max(x_off, float(x))
+        return min(x, x_off + float(dur)) if dur is not None else x
 
     def _plot_sampling_rate(self, plot):
         key = plot.meta.get("trace_key")
@@ -4282,7 +4338,7 @@ class SeismicPickerQT(QMainWindow):
                 pk["abs_t"] = str(dt_new)
                 for p in self.plots:
                     if p.meta["sta"] == pk["sta"] and p.meta["cha"] == pk["cha_source"]:
-                        pk["t_rel"] = float(dt_new - p.meta["st"])
+                        pk["t_rel"] = float(dt_new - p.meta["st"]) - p.meta.get("x_off", 0.0)
                         break
             elif col == 5:    # Colonna 5: Incertezza (Unc (s))
                 new_unc = abs(float(new_text))

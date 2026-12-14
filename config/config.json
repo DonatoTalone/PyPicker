@@ -34,6 +34,7 @@
         "filter_type": "BandPass (f1 and f2)",
         "velocity_model": "velocity_model.json",
         "show_theoretical_arrivals": false,
+        "align_traces": false,
         "picking_mode": "Popup",
         "station_client": "INGV",
         "map_dem_alpha": 0.4,

@@ -75,6 +75,7 @@ The [`config.json`](../config/config.json) file controls shortcuts, colors, and 
         "filter_type": "BandPass (f1 and f2)",
         "velocity_model": "velocity_model.json",
         "show_theoretical_arrivals": false,
+        "align_traces": false,
         "picking_mode": "Popup",
         "station_client": "INGV",
         "map_dem_alpha": 0.40,
@@ -96,6 +97,7 @@ The [`config.json`](../config/config.json) file controls shortcuts, colors, and 
   - `filter_type`: Initial filter selection (`"None"`, `"BandPass (f1 and f2)"`, `"LowPass (f2)"`, `"HighPass (f1)"`).
   - `velocity_model`: Velocity model filename (e.g. `"velocity_model.json"`) or standard ObsPy TauP model (e.g. `"iasp91"`).
   - `show_theoretical_arrivals`: Boolean (`true` or `false`) to display theoretical P/S arrival lines upon file loading.
+  - `align_traces`: Boolean, initial state of the **Align traces** checkbox (default `false`, see *Waveform Analysis*).
   - `picking_mode`: `"Popup"` (shows dialog for pick confirmation) or `"Sidebar"` (uses right-sidebar buttons).
   - `station_client`: Default FDSN webservice client for seismic stations (e.g. `"INGV"`, `"IRIS"`, `"ETH"`).
   - `map_dem_alpha`: Default opacity for the shaded DEM relief layer on the geographic map (0.05 to 1.0).

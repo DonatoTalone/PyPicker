@@ -71,6 +71,7 @@ class MapDialog(QDialog):
         self.show_all_stations = bool(defaults.get("map_show_all_stations", True))
         self.show_dem = True
         self.show_labels = True
+        self.show_focal_mechanism = True
 
         self.event_coords = None  # (lat, lon, depth_km, origin_time)
         self.focal_mechanism = None  # best solution dict or (strike, dip, rake)
@@ -133,6 +134,16 @@ class MapDialog(QDialog):
         self.chk_dem.setChecked(self.show_dem)
         self.chk_dem.toggled.connect(self._on_toggle_dem)
         ctrl_bar.addWidget(self.chk_dem)
+
+        # Checkbox: show focal mechanism beachball instead of the epicenter star
+        self.chk_fm = QCheckBox("Focal Mechanism")
+        self.chk_fm.setChecked(self.show_focal_mechanism)
+        self.chk_fm.setToolTip(
+            "Show the focal mechanism beachball at the epicenter (when computed)"
+        )
+        self.chk_fm.setEnabled(False)
+        self.chk_fm.toggled.connect(self._on_toggle_focal_mechanism)
+        ctrl_bar.addWidget(self.chk_fm)
 
         # DEM Transparency slider
         ctrl_bar.addWidget(QLabel("DEM Alpha:"))
@@ -220,6 +231,10 @@ class MapDialog(QDialog):
         self.show_dem = checked
         self.refresh_map(initial=False)
 
+    def _on_toggle_focal_mechanism(self, checked):
+        self.show_focal_mechanism = checked
+        self.refresh_map(initial=False)
+
     def _on_slider_alpha_changed(self, val):
         self.dem_alpha = val / 100.0
         self.lbl_alpha.setText(f"{val}%")
@@ -272,6 +287,7 @@ class MapDialog(QDialog):
     def update_focal_mechanism(self, focal_mechanism):
         """Dynamically update focal mechanism solution and redraw."""
         self.focal_mechanism = focal_mechanism
+        self.chk_fm.setEnabled(bool(focal_mechanism))
         self.refresh_map(initial=False)
 
     def extract_active_stations(self):
@@ -544,7 +560,7 @@ class MapDialog(QDialog):
             )
 
             # Layer 7: Focal Mechanism Beachball (if computed)
-            if self.focal_mechanism:
+            if self.focal_mechanism and self.show_focal_mechanism:
                 try:
                     from obspy.imaging.beachball import beach
                     fm_data = self.focal_mechanism

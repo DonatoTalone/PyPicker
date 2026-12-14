@@ -16,7 +16,7 @@ from obspy.taup import TauPyModel
 from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtGui import QIcon
 
-__version__ = "3.1.1"
+__version__ = "3.1.2"
 
 APP_CONFIG_FOLDER = "PyPicker"
 

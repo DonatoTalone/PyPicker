@@ -159,7 +159,7 @@ except Exception:  # noqa: BLE001, S110
 
 logger = logging.getLogger(__name__)
 
-__version__ = "3.1.1"
+__version__ = "3.1.2"
 
 
 import numpy as np
@@ -4572,13 +4572,10 @@ class SeismicPickerQT(QMainWindow):
         fm = getattr(self, "focal_mechanism", None)
         if not hasattr(self, "_map_dialog") or self._map_dialog is None:
             self._map_dialog = MapDialog(stream=stream, parent=self, client_name=client_name)
-            if fm:
-                self._map_dialog.focal_mechanism = fm
         else:
             self._map_dialog.update_stream(stream)
-            if fm:
-                self._map_dialog.focal_mechanism = fm
-                self._map_dialog.refresh_map(initial=False)
+        if fm:
+            self._map_dialog.update_focal_mechanism(fm)
 
         self._map_dialog.show()
         self._map_dialog.raise_()

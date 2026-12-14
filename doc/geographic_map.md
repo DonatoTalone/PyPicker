@@ -42,6 +42,7 @@ The top control bar provides live adjustments:
 | **Show All Stations** | Toggles visibility of background network stations. |
 | **Labels** | Toggles text labels for active station codes. |
 | **DEM Relief** | Enables or disables the topographic DEM hillshade layer. |
+| **Focal Mechanism** | Shows the focal mechanism beachball at the epicenter in place of the star (enabled only once a mechanism has been computed). |
 | **DEM Alpha** | Slider to adjust the DEM relief opacity from 5% to 100%. |
 | **Fit Extent** | Automatically re-centers and zooms the map to tightly enclose loaded stations and the epicenter. |
 

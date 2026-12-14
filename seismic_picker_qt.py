@@ -1403,7 +1403,7 @@ class SeismicPickerQT(QMainWindow):
         self.group_sel.setToolTip("Select channel group or event for current station")
         self.group_sel.setVisible(False)
         self.comp_sel = QComboBox()
-        self.comp_sel.setToolTip("Component shown in All Stations mode")
+        self.comp_sel.setToolTip("Component shown in All Stations and Focus Mode")
         self.comp_sel.setVisible(False)
         self.sta_count_label = QLabel("0/0")
         self.sta_count_label.setStyleSheet("font-weight: bold; color: #2746ae;")
@@ -1845,8 +1845,9 @@ class SeismicPickerQT(QMainWindow):
         for w in (self.view_wave, self.view_spec, self.spec_scale):
             w.setEnabled(not detail)  # not used in Focus Mode
         self.group_sel.setEnabled(not all_stations)
-        # In All Stations mode the component selector replaces the group selector
-        self.comp_sel.setVisible(all_stations and self.comp_sel.count() > 0)
+        # In All Stations mode the component selector replaces the group selector;
+        # in Focus Mode it sits next to it
+        self.comp_sel.setVisible((all_stations or detail) and self.comp_sel.count() > 0)
         if all_stations:
             self.group_sel.setVisible(False)
         else:
@@ -1859,7 +1860,7 @@ class SeismicPickerQT(QMainWindow):
         return cha[-1] if cha else "?"
 
     def _update_component_selector(self):
-        """Fill the All Stations component combo from the loaded data."""
+        """Fill the component combo (All Stations, Focus Mode) from the loaded data."""
         prev = self.comp_sel.currentData()
         comps = {self._component_of(tr) for tr in self.original_stream}
         order = {c: i for i, c in enumerate("ZNE123RT")}
@@ -3071,6 +3072,11 @@ class SeismicPickerQT(QMainWindow):
             p.meta["trace_key"] = trace_key
             p.meta["trace_id_start"] = trace_id_start
 
+        # On the scalogram the phase colours would blend into the colormap
+        mono = getattr(p, "is_scalogram", False)
+        mono_kw = {"color": QColor(0, 0, 0), "band_color": QColor(128, 128, 128, 110),
+                   "text_fill": (255, 255, 255, 170)} if mono else {}
+
         if not hasattr(self, "show_picks") or self.show_picks.isChecked():
             picks_to_draw = self._picks_by_event_key.get(event_key, ())
             if not picks_to_draw:
@@ -3104,7 +3110,7 @@ class SeismicPickerQT(QMainWindow):
                         t_rel,
                         pk.get("phase") or "Custom",
                         pk.get("uncertainty", 0.0),
-                        color=color,
+                        **({"color": color} | mono_kw),
                         y_pos=y_pick,
                     )
 
@@ -3121,17 +3127,22 @@ class SeismicPickerQT(QMainWindow):
                     else:
                         t_col = QColor(142, 68, 173, 140)
                     self._add_visual_pick(
-                        p, t_rel, f"{ph} (theo)", 0.0, color=t_col,
+                        p, t_rel, f"{ph} (theo)", 0.0, **({"color": t_col} | mono_kw),
                         style=Qt.PenStyle.DashDotLine, y_pos=y_theo,)
 
-    def _detail_blocks(self, raw_st, raw_disp_st, proc_st):
-        """One (raw, raw_disp, processed) trio per source file: the first component of each file.
+    def _detail_blocks(self, raw_st, raw_disp_st, proc_st, comp=None):
+        """One (raw, raw_disp, processed) trio per source file.
 
+        With `comp` only the traces of that component are used, so each file gives the
+        block of that component (files without it give none). Without `comp`, the first
+        component of each file:
         One file per component -> every file gives a block.
         One file per station   -> a single block, for the first component (Z before N, E).
         """
         by_file = {}
         for raw, raw_disp, proc in zip(raw_st, raw_disp_st, proc_st):
+            if comp is not None and self._component_of(raw) != comp:
+                continue
             key = raw.stats.get("filename") or raw.id  # no filename: one trace = one block
             by_file.setdefault(key, []).append((raw, raw_disp, proc))
         firsts = [
@@ -3161,8 +3172,13 @@ class SeismicPickerQT(QMainWindow):
         }
         raw_disp_st = self._get_preprocessed_stream(raw_st, raw_params)
         proc_st = self._get_preprocessed_stream(raw_st, params)
-        blocks = self._detail_blocks(raw_st, raw_disp_st, proc_st)
+        comp = self.comp_sel.currentData()
+        blocks = self._detail_blocks(raw_st, raw_disp_st, proc_st, comp)
         if not blocks:
+            if comp is not None and len(raw_st):
+                self.win.addItem(  # ty: ignore[unresolved-attribute]
+                    pg.LabelItem(f"Station {sta}: no component {comp}", size="12pt", color=self.fg_color)
+                )
             return
 
         theo_arrs = self._get_theoretical_arrivals()
@@ -3213,7 +3229,7 @@ class SeismicPickerQT(QMainWindow):
 
             p_raw.setLabel("left", "Raw")
             p_filt.setLabel("left", "Filtered")
-            p_scalo.setLabel("bottom", "Time (s)")
+            self._add_inner_axis_label(p_scalo, "Time (s)")
             self.plots.extend([p_raw, p_filt, p_scalo])  # plots[0] is always a raw panel
 
         # Linked X axes sync through the on-screen geometry of the panels: compute the layout
@@ -3223,6 +3239,23 @@ class SeismicPickerQT(QMainWindow):
             first_p.setXRange(old_view_range[0][0], old_view_range[0][1], padding=0)  # ty: ignore[unresolved-attribute]
         else:
             first_p.setXRange(0, blocks[0][0].stats.npts * blocks[0][0].stats.delta, padding=0)  # ty: ignore[unresolved-attribute]
+
+    def _add_inner_axis_label(self, p, text):
+        """X axis label drawn inside the plot, bottom right.
+
+        An axis label would take height from the plot area, making this panel shorter
+        than the others of the block.
+        """
+        label = pg.TextItem(text, color=(0, 0, 0), anchor=(1, 1), fill=(255, 255, 255, 170))
+        label.setParentItem(p.vb)  # view-box coordinates (pixels), not data coordinates
+        label.setZValue(100)
+
+        def place():
+            rect = p.vb.boundingRect()
+            label.setPos(rect.width() - 4, rect.height() - 4)
+
+        p.vb.sigResized.connect(place)
+        place()
 
     def _plot_scalogram(self, p, tr, duration, old_view_range, theo_arrs):
         "Scalogram of the raw trace."
@@ -3268,6 +3301,7 @@ class SeismicPickerQT(QMainWindow):
             p.setXRange(0, dur, padding=0)
 
         p.pick_items = []
+        p.is_scalogram = True  # picks drawn in black/grey: the colormap would hide them
         self._draw_picks(p, tr, theo_arrs)  # picks are shown on the scalogram too
 
     def _start_picking(self, scene_pos):
@@ -3392,7 +3426,8 @@ class SeismicPickerQT(QMainWindow):
             for _plot, item, t_center in self.active_pick_items:
                 item.setRegion([t_center - uncertainty, t_center + uncertainty])
 
-    def _add_visual_pick(self, plot, x_pos, label, uncertainty=0.0, color=None, style=Qt.PenStyle.DashLine, y_pos=None):
+    def _add_visual_pick(self, plot, x_pos, label, uncertainty=0.0, color=None, style=Qt.PenStyle.DashLine, y_pos=None,
+                         band_color=None, text_fill=None):
         c_cfg = self.config.get("colors", {})
         
         if color:
@@ -3408,8 +3443,11 @@ class SeismicPickerQT(QMainWindow):
 
         items = []
         if uncertainty > 0:
-            brush_color = pg.mkColor(main_color)
-            brush_color.setAlpha(c_cfg.get("pick_area_alpha", 50))
+            if band_color is not None:
+                brush_color = pg.mkColor(band_color)
+            else:
+                brush_color = pg.mkColor(main_color)
+                brush_color.setAlpha(c_cfg.get("pick_area_alpha", 50))
             region = pg.LinearRegionItem(
                 values=[x_pos - uncertainty, x_pos + uncertainty],
                 brush=pg.mkBrush(brush_color),
@@ -3438,7 +3476,7 @@ class SeismicPickerQT(QMainWindow):
                     y_max = 1.0
             y_pos = y_max * 0.82
 
-        text = pg.TextItem(label, color=main_color, anchor=(0, 1))
+        text = pg.TextItem(label, color=main_color, anchor=(0, 1), fill=text_fill)
         font = QFont()
         font.setBold(True)
         if "(theo)" in label:

@@ -30,11 +30,13 @@ Thanks to ObsPy, PyPicker natively supports any waveform format ObsPy can read, 
 - Use the **Station** dropdown or the `A` (previous) and `D` (next) keys to navigate between stations.
 
 ### All Stations Mode
-- Displays waveforms from all loaded stations simultaneously.
+- Displays waveforms from all loaded stations simultaneously, one component at a time:
+  choose it with the **component** dropdown next to the Station selector (default: Z).
 - Useful for an overall network view, record section inspection, and identifying regional event arrivals.
 
 ### Focus Mode & Morlet Scalograms
-Focus Mode provides an in-depth three-panel view for the current station:
+Focus Mode provides an in-depth three-panel view for the current station and for the
+component chosen in the **component** dropdown (the same one used by All Stations):
 1. **Raw Waveform**: Unfiltered original recording with original amplitude scaling.
 2. **Processed Waveform**: Filtered, demeaned, and detrended trace (labeled *Filtered*).
 3. **Morlet Scalogram**: Continuous wavelet transform computed from the raw trace:

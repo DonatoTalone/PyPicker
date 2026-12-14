@@ -11,5 +11,5 @@ title: "PyPicker - Seismic Waveform Picker"
 version: 3.1.2
 identifiers:
   - type: doi
-    value: https://doi.org/10.5281/zenodo.24115641
+    value: https://doi.org/10.5281/zenodo.25203726
 date-released: 2026-12-14

@@ -820,14 +820,21 @@ def apply_picks_to_stream_sac_headers(stream, picks):
     if not picks:
         return
 
-    sta_other_idx = {}
+    used_slots = {}  # id(trace) -> set of occupied time markers
 
     for pk in picks:
-        target_traces = stream.select(station=pk["sta"])
-        if not target_traces:
+        try:
+            pick_time = UTCDateTime(pk["abs_t"])
+        except Exception:  # noqa: BLE001
             continue
+        tr = _pick_target_trace(stream, pk, pick_time)
+        if tr is None:
+            continue
+        if not hasattr(tr.stats, "sac"):
+            tr.stats.sac = {}
+        sac = tr.stats.sac
 
-        unc = float(pk.get("uncertainty", 0.0))
+        unc = float(pk.get("uncertainty", 0.0) or 0.0)
         pol = normalize_polarity(pk.get("polarity"))
         onset = normalize_onset(pk.get("onset"))
         raw_phase = pk.get("phase", "")
@@ -835,61 +842,133 @@ def apply_picks_to_stream_sac_headers(stream, picks):
         if not clean_phase:
             clean_phase = "Custom"
         p_name = clean_phase.upper()
-        pick_time = UTCDateTime(pk["abs_t"])
-
         pol_val = 1.0 if pol == "positive" else (-1.0 if pol == "negative" else 0.0)
         pol_str = "POSITIVE" if pol == "positive" else ("NEGATIVE" if pol == "negative" else "UNDECID")
 
-        if p_name == "P":
-            ka_label = format_sac_pick_name("P", onset, pol)
-            for tr in target_traces:
-                if not hasattr(tr.stats, "sac"):
-                    tr.stats.sac = {}
-                rel_time = pick_time - tr.stats.starttime
-                tr.stats.sac["a"] = rel_time
-                tr.stats.sac["ka"] = ka_label
-                tr.stats.sac["f"] = unc
-                tr.stats.sac["user0"] = pol_val
-                tr.stats.sac["kuser0"] = pol_str
-        elif p_name == "S":
-            kt0_label = format_sac_pick_name("S", onset, pol)
-            for tr in target_traces:
-                if not hasattr(tr.stats, "sac"):
-                    tr.stats.sac = {}
-                rel_time = pick_time - tr.stats.starttime
-                tr.stats.sac["t0"] = rel_time
-                tr.stats.sac["kt0"] = kt0_label
-                tr.stats.sac["resp0"] = unc
-                tr.stats.sac["user1"] = pol_val
-                tr.stats.sac["kuser1"] = pol_str
+        # P -> a, S -> t0; further picks of the same trace (or other phases) -> t1..t9
+        used = used_slots.setdefault(id(tr), set())
+        preferred = {"P": "a", "S": "t0"}.get(p_name)
+        if preferred and preferred not in used:
+            slot = preferred
         else:
-            cur_idx = sta_other_idx.get(pk["sta"], 0) + 1
-            sta_other_idx[pk["sta"]] = cur_idx
-            if cur_idx <= 9:
-                label = format_sac_pick_name(clean_phase, onset, pol)
-                for tr in target_traces:
-                    if not hasattr(tr.stats, "sac"):
-                        tr.stats.sac = {}
-                    rel_time = pick_time - tr.stats.starttime
-                    tr.stats.sac[f"t{cur_idx}"] = rel_time
-                    tr.stats.sac[f"kt{cur_idx}"] = label
-                    tr.stats.sac[f"resp{cur_idx}"] = unc
-                    if cur_idx + 1 <= 9:
-                        tr.stats.sac[f"user{cur_idx+1}"] = pol_val
+            slot = next((f"t{i}" for i in range(1, 10) if f"t{i}" not in used), None)
+        if slot is None:
+            print(f"No free SAC time marker for pick {pk['sta']} {clean_phase} {pick_time} on {tr.id}")
+            continue
+        used.add(slot)
+
+        rel_time = float(pick_time - sac_reference_time(tr))
+        if slot == "a":
+            sac.update({"a": rel_time, "ka": format_sac_pick_name("P", onset, pol), "f": unc,
+                        "user0": pol_val, "kuser0": pol_str})
+        elif slot == "t0":
+            sac.update({"t0": rel_time, "kt0": format_sac_pick_name("S", onset, pol), "resp0": unc,
+                        "user1": pol_val, "kuser1": pol_str})
+        else:
+            i = int(slot[1:])
+            sac[slot] = rel_time
+            sac[f"kt{i}"] = format_sac_pick_name(clean_phase, onset, pol)
+            sac[f"resp{i}"] = unc
+            if i + 1 <= 9:
+                sac[f"user{i+1}"] = pol_val
+
+
+def sac_reference_time(tr):
+    """
+    SAC reference time of a trace: the time SAC relative headers (b, o, a, t0-t9)
+    refer to once the trace is written with ObsPy (nz* fields, or start time if
+    the trace has no valid SAC header).
+    """
+    try:
+        from obspy.io.sac.util import get_sac_reftime, obspy_to_sac_header
+        return get_sac_reftime(obspy_to_sac_header(tr.stats))
+    except Exception:  # noqa: BLE001
+        return tr.stats.starttime
+
+
+def _pick_target_trace(stream, pk, pick_time):
+    """
+    Trace whose SAC header stores pick `pk`: the trace of the pick's reference channel
+    (cha_source) containing the pick time; otherwise a trace of the station containing
+    it (vertical component first); otherwise the nearest trace of the station.
+    """
+    traces = [tr for tr in stream.select(station=pk["sta"])]
+    if not traces:
+        return None
+    cha = str(pk.get("cha_source", "") or "").strip()
+
+    def _gap(tr):
+        if pick_time < tr.stats.starttime:
+            return float(tr.stats.starttime - pick_time)
+        if pick_time > tr.stats.endtime:
+            return float(pick_time - tr.stats.endtime)
+        return 0.0
+
+    def _rank(tr):
+        return (
+            _gap(tr) > 0,  # containing traces first
+            tr.stats.channel != cha if cha else False,  # reference channel first
+            not tr.stats.channel.upper().endswith("Z"),  # then vertical component
+            _gap(tr),
+        )
+
+    return min(traces, key=_rank)
+
+
+# Two picks of the same station and phase closer than this (s) are the same pick.
+PICK_DUPLICATE_TOLERANCE = 0.005
+
+
+def _pick_abs_time(pk):
+    try:
+        return UTCDateTime(pk["abs_t"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def is_duplicate_pick(pk, picks, tol=PICK_DUPLICATE_TOLERANCE):
+    """True if `picks` already holds a pick of the same station and phase within `tol` seconds."""
+    t = _pick_abs_time(pk)
+    sta = pk.get("sta")
+    phase = str(pk.get("phase", "")).strip().upper()
+    for q in picks:
+        if q.get("sta") != sta or str(q.get("phase", "")).strip().upper() != phase:
+            continue
+        tq = _pick_abs_time(q)
+        if t is None or tq is None:
+            if str(q.get("abs_t")) == str(pk.get("abs_t")):
+                return True
+        elif abs(t - tq) <= tol:
+            return True
+    return False
+
+
+def merge_picks(picks, new_picks, tol=PICK_DUPLICATE_TOLERANCE):
+    """Append to `picks` (in place) the picks of `new_picks` that are not duplicates; return `picks`."""
+    for pk in new_picks:
+        if not is_duplicate_pick(pk, picks, tol):
+            picks.append(pk)
+    return picks
+
 
 def extract_existing_picks(stream):
     """
     Extract picking information from SAC headers.
     Looks for markers: a (P), t0 (S), and t1-t9, along with polarity and onset.
+
+    Times are float32 offsets from the SAC reference time. Each pick is written only
+    on the trace of its reference channel, but files saved by older versions hold it on
+    every component (offsets from each trace's start, differing by a few microseconds
+    after float32 rounding), so duplicates are recognized within a tolerance.
     """
     found_picks = []
-    seen_identifiers = set()
 
     for tr in stream:
         if not hasattr(tr.stats, "sac"):
             continue
 
         sac = tr.stats.sac
+        ref_time = sac_reference_time(tr)
         # Map: (SAC time key, SAC label key, SAC error key, SAC user float key, SAC user str key, default_phase)
         markers = [
             ("a", "ka", "f", "user0", "kuser0", "P"),
@@ -904,7 +983,7 @@ def extract_existing_picks(stream):
                 if rel_time == -12345.0:
                     continue
 
-                abs_t = tr.stats.starttime + rel_time
+                abs_t = ref_time + rel_time
 
                 raw_name = str(sac.get(name_key, def_phase)).strip()
                 if not raw_name or raw_name == "-12345":
@@ -931,21 +1010,19 @@ def extract_existing_picks(stream):
                 else:
                     polarity = pol_from_name
 
-                pick_id = (tr.stats.station, phase_name, str(abs_t))
-
-                if pick_id not in seen_identifiers:
-                    found_picks.append(
-                        {
-                            "sta": tr.stats.station,
-                            "cha_source": tr.stats.channel,
-                            "phase": phase_name,
-                            "abs_t": str(abs_t),
-                            "uncertainty": uncertainty,
-                            "polarity": polarity,
-                            "onset": onset,
-                        }
-                    )
-                    seen_identifiers.add(pick_id)
+                pick = {
+                    "sta": tr.stats.station,
+                    "cha_source": tr.stats.channel,
+                    "phase": phase_name,
+                    "abs_t": str(abs_t),
+                    "uncertainty": uncertainty,
+                    "polarity": polarity,
+                    "onset": onset,
+                }
+                # float32 resolution of the stored offset (grows with trace length)
+                tol = max(PICK_DUPLICATE_TOLERANCE, 4 * float(np.spacing(np.float32(abs(rel_time)))))
+                if not is_duplicate_pick(pick, found_picks, tol):
+                    found_picks.append(pick)
     return found_picks
 
 def extract_picks_from_csv(filename):
@@ -2734,5 +2811,248 @@ def export_residuals_summary(residuals_or_stats, output_path, model_name=None, h
     summary_text = format_residual_statistics_summary(residuals_or_stats, model_name=model_name, hypocenter=hypocenter)
     with path.open("w", encoding="utf-8") as f:
         f.write(summary_text + "\n")
+    return path
+
+
+def _deg_min(value, pos, neg):
+    """Format decimal degrees as HYPO71-style degrees and decimal minutes (e.g. 40N49.12)."""
+    hemi = pos if value >= 0 else neg
+    a = abs(float(value))
+    deg = int(a)
+    minutes = (a - deg) * 60.0
+    if round(minutes, 2) >= 60.0:
+        deg += 1
+        minutes = 0.0
+    return f"{deg}{hemi}{minutes:05.2f}"
+
+
+def _velocity_model_layers(vmod):
+    """Return (name, [(top_km, vp, vs), ...]) from a CrustalVelocityModel or a velocity_model.json dict."""
+    if vmod is None:
+        return None, []
+    if isinstance(vmod, dict):
+        name = vmod.get("name", "1D Model")
+        ratio = float(vmod.get("vp_vs_ratio", 1.73))
+        layers = []
+        for lay in vmod.get("layers", []):
+            vp = float(lay["vp"])
+            vs = lay.get("vs")
+            vs = float(vs) if vs not in (None, 0) else vp / ratio
+            layers.append((float(lay["depth_km"]), vp, vs))
+        return name, layers
+    depths = getattr(vmod, "depths", None)
+    if depths is None:
+        return getattr(vmod, "name", None), []
+    return getattr(vmod, "name", "1D Model"), [
+        (float(z), float(vp), float(vs)) for z, vp, vs in zip(depths, vmod.VP, vmod.VS)
+    ]
+
+
+def _azimuthal_gap(azimuths):
+    """Largest azimuthal gap (deg) between stations, or None with fewer than 2 azimuths."""
+    az = sorted({round(float(a) % 360.0, 3) for a in azimuths})
+    if len(az) < 2:
+        return 360.0 if az else None
+    gaps = [b - a for a, b in zip(az, az[1:])]
+    gaps.append(360.0 - az[-1] + az[0])
+    return max(gaps)
+
+
+def format_location_report(hypocenter, stream=None, picks=None, event_id=None, ztr_km=None):
+    """
+    Format a complete HYPO71 location as a plain-text report: hypocenter, errors and
+    quality, network geometry (stations, DMIN, GAP), velocity model, phase table with
+    residuals and residual statistics.
+
+    Parameters
+    ----------
+    hypocenter : dict
+        Result of `hypo71_plugin.run_hypo71_localization`.
+    stream : obspy.Stream or None
+        Used for station coordinates/elevations (SAC headers).
+    picks : list of dict or None
+        PyPicker picks, used for channel, onset, polarity and uncertainty of each phase.
+    event_id : str or None
+        Event identifier (seismic catalog).
+    ztr_km : float or None
+        Trial depth used by the solver.
+    """
+    def _t(t, full=True):
+        if t is None or not hasattr(t, "strftime"):
+            return "--"
+        return t.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] if full else t.strftime("%H:%M:%S.%f")[:-3]
+
+    def _num(v, fmt):
+        return format(float(v), fmt) if v is not None else "--"
+
+    W = 100
+    lat = float(hypocenter.get("latitude", 0.0))
+    lon = float(hypocenter.get("longitude", 0.0))
+    depth = float(hypocenter.get("depth_km", 0.0))
+    ot = hypocenter.get("origin_time")
+    residuals = hypocenter.get("residuals", []) or []
+
+    lines = [
+        "=" * W,
+        "PyPicker — HYPO71 EARTHQUAKE LOCATION REPORT",
+        "=" * W,
+        f"Report generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+    ]
+    if event_id:
+        lines.append(f"Event ID         : {event_id}")
+    lines += [
+        "",
+        "HYPOCENTER",
+        "-" * W,
+        f"Origin time      : {_t(ot)} UTC",
+        f"Latitude         : {lat:.5f}°  ({_deg_min(lat, 'N', 'S')})",
+        f"Longitude        : {lon:.5f}°  ({_deg_min(lon, 'E', 'W')})",
+        f"Depth            : {depth:.2f} km",
+    ]
+    if ztr_km is not None:
+        lines.append(f"Trial depth ZTR  : {float(ztr_km):.2f} km")
+    lines += [
+        "",
+        "ERRORS & QUALITY",
+        "-" * W,
+        f"RMS              : {float(hypocenter.get('rms', 0.0)):.3f} s",
+        f"ERH              : ±{float(hypocenter.get('erh', 0.0)):.2f} km (horizontal standard error)",
+        f"ERZ              : ±{float(hypocenter.get('erz', 0.0)):.2f} km (vertical standard error)",
+        f"Quality (QSD)    : {hypocenter.get('quality', '--')}",
+        f"Iterations       : {hypocenter.get('iterations', '--')}",
+    ]
+
+    # Network geometry
+    sta_geo = {}
+    for r in residuals:
+        sta = r.get("station")
+        if sta and sta not in sta_geo:
+            sta_geo[sta] = (r.get("distance_km"), r.get("azimuth_deg"))
+    dists = [d for d, _ in sta_geo.values() if d is not None]
+    gap = _azimuthal_gap([a for _, a in sta_geo.values() if a is not None])
+    n_p = sum(1 for r in residuals if str(r.get("phase", "")).upper() == "P")
+    n_s = sum(1 for r in residuals if str(r.get("phase", "")).upper() == "S")
+    lines += [
+        "",
+        "NETWORK GEOMETRY",
+        "-" * W,
+        f"Phases used      : {hypocenter.get('phases_used', len(residuals))} (P: {n_p}, S: {n_s})",
+        f"Stations used    : {hypocenter.get('stations_used', len(sta_geo))}",
+        f"DMIN             : {_num(min(dists) if dists else None, '.2f')} km (nearest epicentral distance)",
+        f"DMAX             : {_num(max(dists) if dists else None, '.2f')} km",
+        f"GAP              : {_num(gap, '.0f')}° (largest azimuthal gap)",
+    ]
+    missing = hypocenter.get("missing_stations") or []
+    if missing:
+        lines.append(f"Not used (no coordinates): {', '.join(sorted(str(s) for s in missing))}")
+
+    # Velocity model
+    vname, layers = _velocity_model_layers(hypocenter.get("velocity_model"))
+    vname = vname or hypocenter.get("velocity_model_name", "1D Model")
+    lines += ["", f"VELOCITY MODEL: {vname}", "-" * W]
+    if layers:
+        lines.append(f"{'Top (km)':>10} {'Vp (km/s)':>11} {'Vs (km/s)':>11} {'Vp/Vs':>7}")
+        for z, vp, vs in layers:
+            ratio = f"{vp / vs:.3f}" if vs else "--"
+            lines.append(f"{z:>10.2f} {vp:>11.3f} {vs:>11.3f} {ratio:>7}")
+    else:
+        lines.append("(layers not available)")
+
+    # Station coordinates
+    coords = {}
+    for tr in stream or []:
+        sac = getattr(tr.stats, "sac", None) or {}
+        sta = tr.stats.station
+        if sta in coords:
+            continue
+        stla, stlo, stel = sac.get("stla"), sac.get("stlo"), sac.get("stel")
+        if stla in (None, -12345.0) or stlo in (None, -12345.0):
+            continue
+        coords[sta] = (tr.stats.network, float(stla), float(stlo),
+                       float(stel) if stel not in (None, -12345.0) else 0.0)
+
+    # Pick details matched to residuals (same station/phase, closest time)
+    def _pick_for(sta, phase, obs):
+        best, best_dt = None, None
+        for p in picks or []:
+            if p.get("sta") != sta or str(p.get("phase", "")).upper() != phase.upper():
+                continue
+            try:
+                dt = abs(UTCDateTime(p.get("abs_t")) - obs) if obs is not None else 0.0
+            except Exception:  # noqa: BLE001
+                continue
+            if best_dt is None or dt < best_dt:
+                best, best_dt = p, dt
+        return best
+
+    lines += [
+        "",
+        "PHASE ARRIVALS & RESIDUALS (residual = observed - calculated; TT = travel time)",
+        "Onset: I impulsive, E emergent; polarity: + positive, - negative; '.' not set",
+        "-" * W,
+    ]
+    lines.append(
+        f"{'Sta':<6} {'Cha':<4} {'Ph':<3} {'Ons':<4} {'Pol':<4} {'Observed (UTC)':<13} {'Unc(s)':>6} "
+        f"{'Calculated':<13} {'Res(s)':>7} {'TT(s)':>7} {'Dist(km)':>8} {'Az(°)':>6} {'Wt':>5}"
+    )
+    for r in residuals:
+        sta = str(r.get("station", ""))
+        ph = str(r.get("phase", ""))
+        obs = r.get("observed_time")
+        pk = _pick_for(sta, ph, obs) or {}
+        cha = str(pk.get("cha_source", "") or "")
+        onset = {"impulsive": "I", "emergent": "E"}.get(str(pk.get("onset", "")).lower(), "")
+        pol = {"positive": "+", "up": "+", "u": "+", "c": "+",
+               "negative": "-", "down": "-", "d": "-"}.get(str(pk.get("polarity", "")).lower(), "")
+        unc = pk.get("uncertainty")
+        res = r.get("residual_sec")
+        tt = (obs - ot) if (obs is not None and ot is not None) else None
+        lines.append(
+            f"{sta:<6} {cha:<4} {ph:<3} {onset or '.':<4} {pol or '.':<4} {_t(obs, False):<13} "
+            f"{_num(unc, '.3f'):>6} {_t(r.get('calculated_time'), False):<13} "
+            f"{(f'{res:+.3f}' if res is not None else '--'):>7} {_num(tt, '.3f'):>7} "
+            f"{_num(r.get('distance_km'), '.2f'):>8} {_num(r.get('azimuth_deg'), '.1f'):>6} "
+            f"{_num(r.get('weight'), '.2f'):>5}"
+        )
+
+    if coords:
+        used = [s for s in sta_geo if s in coords]
+        if used:
+            lines += ["", "STATIONS", "-" * W,
+                      f"{'Net':<4} {'Sta':<6} {'Lat (°)':>10} {'Lon (°)':>10} {'Elev (m)':>9} {'Dist(km)':>9} {'Az(°)':>6}"]
+            for sta in sorted(used, key=lambda s: (sta_geo[s][0] is None, sta_geo[s][0] or 0.0)):
+                net, stla, stlo, stel = coords[sta]
+                d, a = sta_geo[sta]
+                lines.append(
+                    f"{net:<4} {sta:<6} {stla:>10.4f} {stlo:>10.4f} {stel:>9.1f} "
+                    f"{_num(d, '.2f'):>9} {_num(a, '.1f'):>6}"
+                )
+
+    # Residual statistics
+    stats = hypocenter.get("residuals_stats") or (calculate_residual_statistics(residuals) if residuals else None)
+    if stats:
+        lines += ["", "RESIDUAL STATISTICS", "-" * W]
+        for cat, label in (("P", "P phases"), ("S", "S phases"), ("Total", "All phases")):
+            s = stats.get(cat, {})
+            n = s.get("count", 0)
+            if not n:
+                lines.append(f"{label:<11}: N=0")
+                continue
+            lines.append(
+                f"{label:<11}: N={n:<3} Mean={s['mean']:+.3f}  Median={s['median']:+.3f}  RMS={s['rms']:.3f}  "
+                f"MAE={s['mae']:.3f}  Std={_num(s.get('std'), '.3f')}  Min={s['min']:+.3f}  Max={s['max']:+.3f} s"
+            )
+
+    lines.append("=" * W)
+    return "\n".join(lines)
+
+
+def export_location_report(output_path, hypocenter, stream=None, picks=None, event_id=None, ztr_km=None):
+    """Write the HYPO71 location report (see `format_location_report`) to a text file."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = format_location_report(hypocenter, stream=stream, picks=picks, event_id=event_id, ztr_km=ztr_km)
+    with path.open("w", encoding="utf-8") as f:
+        f.write(text + "\n")
     return path
 

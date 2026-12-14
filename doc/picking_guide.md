@@ -64,8 +64,16 @@ Use the **Sort Stations** dropdown in the left sidebar to order stations:
 ### Writing to SAC Headers
 - Click **Save SAC** (`Ctrl+S`) or select **File → Save SAC...**:
   - Automatically writes the picks directly into the corresponding SAC header variables:
-    - P phase: `a` (arrival time in seconds from file start), `ka` (string `"P"`), `f` (uncertainty in seconds).
-    - S phase: `t0` (arrival time), `kt0` (string `"S"`), `resp0` (uncertainty).
-    - Custom phases: mapped to `t1`–`t9`, `kt1`–`kt9`, `resp1`–`resp9`.
+    - P phase: `a` (arrival time in seconds from the SAC reference time, as `b` and `o`),
+      `ka` (e.g. `"P"`, `"IPU"`: onset, phase, polarity), `f` (uncertainty in seconds),
+      `user0`/`kuser0` (polarity).
+    - S phase: `t0` (arrival time), `kt0` (e.g. `"S"`, `"ESD"`), `resp0` (uncertainty), `user1`/`kuser1` (polarity).
+    - Custom phases, and further P/S picks on the same trace: mapped to `t1`–`t9`, `kt1`–`kt9`, `resp1`–`resp9`.
+  - Each pick is written **only on the trace of its reference channel** (the channel it was picked on,
+    shown in the picks table) that contains the pick time; picks without a channel go to the vertical
+    component. Picks of different events of the same station (different files) are therefore kept apart.
+    When the files are loaded again, each pick is drawn on **all components** of its station and event.
   - Clears old markers so deleted picks are also removed from the SAC files.
+  - Files saved by older versions (same pick on every component) are read without duplicates: picks of
+    the same station and phase within 5 ms are merged.
   - **Caution**: Ensure you keep backups of your original SAC files before saving, or use the dedicated Hypo71 export workflow to write to `h71_localized/` without touching originals.

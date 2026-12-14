@@ -181,13 +181,28 @@ Clicking **Residual Plots** (or via menu **Plugins -> Residual Diagnostics...**)
 Clicking **Save in h71_localized/**:
 1. Creates a dedicated folder `h71_localized/` inside the parent directory of the original SAC files.
 2. Saves relocated SAC traces with the suffix `_hypo71` (e.g., `trace_hypo71.sac`).
-3. Automatically exports `residuals.csv` and `residuals_summary.txt` alongside the relocated waveforms.
+3. Automatically exports `residuals.csv`, `residuals_summary.txt` and the location report `hypo71_location.txt` (see below) alongside the relocated waveforms.
 4. Updates all standard SAC event and distance headers:
    - `evla`, `evlo`, `evdp`: Relocated event coordinates and depth.
    - `o`: Origin time offset relative to trace start (`b`).
    - `dist`, `az`, `baz`, `gcarc`: Epicentral distance and azimuths calculated via WGS84 geodesic.
    - `stla`, `stlo`, `stel`: Station coordinates (if recovered via FDSN).
 5. **Original files remain completely untouched.**
+
+### Exporting the Location Report (`Export Location...`)
+Clicking **Export Location...** (enabled after a successful location) asks where to save a plain-text
+report of the solution (default name `hypo71_location.txt`, in the folder of the loaded files).
+The same report is written automatically by **Save in h71_localized/**. It contains:
+- **Event ID** and **Hypocenter**: origin time (UTC), latitude/longitude in decimal degrees and in
+  HYPO71 degrees-minutes format, depth, trial depth $Z_{TR}$.
+- **Errors & Quality**: RMS, ERH, ERZ, quality class (QSD), iterations.
+- **Network Geometry**: phases used (P/S), stations used, DMIN, DMAX, azimuthal GAP,
+  stations excluded for missing coordinates.
+- **Velocity Model**: name and layers (top depth, Vp, Vs, Vp/Vs) actually used by the solver.
+- **Phase Arrivals & Residuals**: for each phase, station, channel, onset, polarity, observed
+  time, pick uncertainty, calculated time, residual, travel time, distance, azimuth and weight.
+- **Stations**: network, coordinates and elevation, sorted by distance.
+- **Residual Statistics**: N, mean, median, RMS, MAE, standard deviation, min/max for P, S and all phases.
 
 ### Applying to In-Memory Traces (`Apply to In-Memory Traces`)
 Clicking **Apply to In-Memory Traces**:

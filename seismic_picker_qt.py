@@ -493,6 +493,16 @@ class Hypo71Dialog(QDialog):
         self.btn_export_res.clicked.connect(self.export_residuals_dialog)
         act_layout.addWidget(self.btn_export_res)
 
+        self.btn_export_loc = QPushButton("Export Location...")
+        self.btn_export_loc.setStyleSheet("font-weight: bold; background-color: #d35400; color: white;")
+        self.btn_export_loc.setEnabled(False)
+        self.btn_export_loc.setToolTip(
+            "Save the location (hypocenter, errors, network geometry, velocity model,\n"
+            "phase residuals and statistics) as a text file"
+        )
+        self.btn_export_loc.clicked.connect(self.export_location_dialog)
+        act_layout.addWidget(self.btn_export_loc)
+
         self.btn_focmec = QPushButton("Focal Mechanism (FOCMEC)")
         self.btn_focmec.setStyleSheet("font-weight: bold; background-color: #16a085; color: white;")
         self.btn_focmec.setEnabled(False)
@@ -612,6 +622,43 @@ class Hypo71Dialog(QDialog):
             QMessageBox.critical(self, "Export Error", f"Failed to export residuals:\n\n{e}")
 
 
+    LOCATION_REPORT_NAME = "hypo71_location.txt"
+
+    def _write_location_report(self, path):
+        """Write the text report of the current location to `path`."""
+        return utils.export_location_report(
+            path,
+            self.results,
+            stream=getattr(self.parent, "original_stream", None),
+            picks=getattr(self.parent, "picks", None),
+            event_id=getattr(self.parent, "current_event_id", None),
+            ztr_km=self.results.get("ztr_km"),
+        )
+
+    def export_location_dialog(self):
+        """Save the location report as a text file chosen by the user."""
+        if not self.results:
+            return
+        start_dir = Path.home()
+        for tr in getattr(self.parent, "original_stream", None) or []:
+            fn = getattr(tr.stats, "filename", None)
+            if fn:
+                start_dir = Path(fn).parent
+                break
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Location Report",
+            str(start_dir / self.LOCATION_REPORT_NAME),
+            "Text files (*.txt);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            out = self._write_location_report(path)
+            QMessageBox.information(self, "Export Complete", f"Location report saved to:\n{out}")
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Export Error", f"Failed to export location report:\n\n{e}")
+
     def open_focmec_from_loc(self):
         """Open FOCMEC dialog passing the resolved hypocenter."""
         if self.parent and hasattr(self.parent, "open_focmec_dialog"):
@@ -718,6 +765,7 @@ class Hypo71Dialog(QDialog):
                 self.parent.picks,  # ty: ignore[unresolved-attribute]
                 ztr=ztr,
             )
+            res["ztr_km"] = float(ztr)
             self.results = res
 
             lat = res["latitude"]
@@ -791,6 +839,7 @@ class Hypo71Dialog(QDialog):
             self.btn_focmec.setEnabled(True)
             self.btn_res_plots.setEnabled(bool(residuals))
             self.btn_export_res.setEnabled(bool(residuals))
+            self.btn_export_loc.setEnabled(True)
 
             # Update SAC headers (coordinates, depth, origin time, distance) and auto-sort waveforms by distance
             if self.parent and hasattr(self.parent, "original_stream") and self.parent.original_stream:
@@ -912,12 +961,19 @@ class Hypo71Dialog(QDialog):
                         utils.export_residuals_summary(stats or residuals, save_dir / "residuals_summary.txt", model_name=model_name, hypocenter=self.results)
                     except Exception as exc:
                         logger.warning(f"Could not auto-save residuals files in {save_dir}: {exc}")
+                report_note = f"Location report saved as {self.LOCATION_REPORT_NAME}."
+                try:
+                    self._write_location_report(save_dir / self.LOCATION_REPORT_NAME)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"Could not auto-save location report in {save_dir}: {exc}")
+                    report_note = f"WARNING: location report not saved ({exc})."
 
                 QMessageBox.information(
                     self,
                     "Files Saved",
                     f"Successfully saved {len(saved)} relocated SAC files in:\n{save_dir}\n\n"
-                    f"Also saved residuals.csv and residuals_summary.txt.\nOriginal files were NOT modified."
+                    f"Also saved residuals.csv and residuals_summary.txt.\n{report_note}\n"
+                    f"Original files were NOT modified."
                 )
             else:
                 QMessageBox.warning(
@@ -2440,7 +2496,9 @@ class SeismicPickerQT(QMainWindow):
             self._proc_cache.clear()
             self._theo_cache = None
             self._scalo_cache.clear()
-            self.picks.extend(utils.extract_existing_picks(to_add))
+            # Picks already in the session (e.g. other components of the same
+            # station) are not added twice
+            utils.merge_picks(self.picks, utils.extract_existing_picks(to_add))
             if hasattr(self, "sort_sel"):
                 if self.sort_sel.currentText() == "Alphabetical":
                     self.original_stream = utils.reorder_stream_by_name(self.original_stream)

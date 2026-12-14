@@ -71,3 +71,5 @@ Toggle between **Waveform** and **Spectrum** display using the radio buttons in 
   - **Linear / Linear**: Linear frequency (Hz) vs. linear amplitude.
   - **Log / Log**: Logarithmic frequency vs. logarithmic amplitude (Bode plot style).
   - **Log / Linear**: Logarithmic frequency vs. linear amplitude.
+- For the spectrum of a selected time window (e.g. only the P or S wave train) use the
+  [Window Spectrum plugin](./window_spectrum.md) (shortcut **`S`**).

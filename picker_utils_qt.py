@@ -25,7 +25,6 @@ DEFAULT_CONFIG = {
         "next_station": "D",
         "prev_station": "A",
         "phase_p": "P",
-        "phase_s": "S",
         "phase_custom": "C",
         "phase_rotate": "Q",
         "reset_view": "R",
@@ -41,6 +40,7 @@ DEFAULT_CONFIG = {
         "open_map": "M",
         "open_header": "H",
         "open_wadati": "W",
+        "spectrum_window": "S",
         "help_doc": "F1",
     },
     "colors": {

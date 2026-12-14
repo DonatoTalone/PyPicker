@@ -188,3 +188,8 @@ PyPicker currently includes two standard plugins built on this architecture:
    - Code: [`config/plugins/map_plugin.py`](file:///run/media/donato/Storage/GitHub/PyPicker/config/plugins/map_plugin.py)
    - Purpose: Renders interactive Cartopy maps with shaded DEM relief in transparency, FDSN station inventories (default: INGV), and dynamic epicenter tracking.
    - Shortcut: **`M`**
+
+4. [**Window Spectrum**](./window_spectrum.md)
+   - Code: [`config/plugins/spectrum_window_plugin.py`](../config/plugins/spectrum_window_plugin.py)
+   - Purpose: Interactive amplitude spectrum of a time window selected on the waveforms with two clicks, one component at a time, with Lin/Log scales, optional Hann window, point inspection and CSV/PNG export.
+   - Shortcut: **`S`**

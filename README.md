@@ -80,7 +80,7 @@ Shortcuts can be customized in `~/.config/PyPicker/config.json`.
 | --- | --- |
 | `1` / `2` | Instant P / S pick at mouse cursor position |
 | `A` / `D` | Previous / next station |
-| `P` / `S` | Select P / S phase mode |
+| `P` | Select P phase mode |
 | `C` | Select custom phase |
 | `Q` | Toggle between P and S |
 | `R` | Reset zoom / pan |
@@ -90,6 +90,7 @@ Shortcuts can be customized in `~/.config/PyPicker/config.json`.
 | `M` | Open Geographic Map (DEM, stations & epicenter) |
 | `H` | Open the SAC header |
 | `W` | Calculate Wadati plot |
+| `S` | Spectrum of a time window (two clicks: start, end; `Esc` cancels) |
 | `Ctrl+S` | Save picks to SAC headers |
 | `Ctrl+E` | Export picks (CSV / QuakeML) |
 
@@ -109,6 +110,7 @@ Full, detailed documentation is available in the [`doc/`](./doc/) directory:
 - [**Geographic Map & Seismic Stations**](./doc/geographic_map.md) — Interactive Cartopy map, DEM relief in transparency, FDSN station catalog (INGV), and live epicenter tracking.
 - [**SAC Header**](./doc/sac_header.md) — View SAC Header as table and edit items.
 - [**Wadati Plot**](./doc/wadati_analysis.md) — Interactive Wadati plot with information about Vp/Vs ratio.
+- [**Window Spectrum**](./doc/window_spectrum.md) — Interactive amplitude spectrum of a time window selected with two clicks.
 - [**Building & Releases**](./doc/building_and_release.md) — Compiling executables with PyInstaller and the GitHub Actions CI/CD matrix.
 
 ---

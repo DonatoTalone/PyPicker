@@ -1087,7 +1087,8 @@ class DocumentationViewerDialog(QDialog):
             ("9. Geographic Map & Stations", "geographic_map.md"),
             ("10. SAC Header", "sac_header.md"),
             ("11. Wadati Analysis", "wadati_analysis.md"),
-            ("12. Building & Releases", "building_and_release.md"),
+            ("12. Window Spectrum", "window_spectrum.md"),
+            ("13. Building & Releases", "building_and_release.md"),
         ]
 
         self.init_ui()
@@ -1372,6 +1373,8 @@ class SeismicPickerQT(QMainWindow):
             self.base_stream = Stream()
         self.picks = []
         self.plots = []
+        self._spec_sel = None  # window selection for the window-spectrum plugin
+        self._spectrum_dialog = None
         self.stations = []
         self.current_event_id = None
         self._scalo_cache = {}
@@ -1446,6 +1449,10 @@ class SeismicPickerQT(QMainWindow):
         wadati_key = self.config.get("shortcuts", {}).get("open_wadati", "W")
         act_wadati = plugins_menu.addAction(f"&Wadati Analysis ({wadati_key})")  # ty: ignore[unresolved-attribute]
         act_wadati.triggered.connect(self.open_wadati_dialog)  # ty: ignore[unresolved-attribute]
+
+        spec_key = self.config.get("shortcuts", {}).get("spectrum_window", "S")
+        act_spec = plugins_menu.addAction(f"Window &Spectrum ({spec_key})")  # ty: ignore[unresolved-attribute]
+        act_spec.triggered.connect(self.start_spectrum_window_selection)  # ty: ignore[unresolved-attribute]
 
         act_residuals = plugins_menu.addAction("&Residual Diagnostics...")  # ty: ignore[unresolved-attribute]
         act_residuals.triggered.connect(self.open_residuals_window)  # ty: ignore[unresolved-attribute]
@@ -2036,7 +2043,6 @@ class SeismicPickerQT(QMainWindow):
             "next_station": self.next_station,
             "prev_station": self.prev_station,
             "phase_p": lambda: self.ph_sel.setCurrentText("P"),
-            "phase_s": lambda: self.ph_sel.setCurrentText("S"),
             "phase_custom": lambda: self.ph_sel.setCurrentText("Custom"),
             "phase_rotate": self.rotate_phase,
             "reset_view": self.reset_view,
@@ -2053,6 +2059,7 @@ class SeismicPickerQT(QMainWindow):
             "open_map": self.open_map_window,
             "open_header": self.open_sac_header_dialog,
             "open_wadati": self.open_wadati_dialog,
+            "spectrum_window": self.start_spectrum_window_selection,
             "help_doc": lambda: self.open_documentation_viewer("README.md"),
         }
 
@@ -2060,6 +2067,10 @@ class SeismicPickerQT(QMainWindow):
             if action in self.action_map:
                 shortcut = QShortcut(QKeySequence(key), self)
                 shortcut.activated.connect(self.action_map[action])
+
+        # Esc cancels a window selection in progress (window-spectrum plugin)
+        esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        esc.activated.connect(self.cancel_spectrum_window_selection)
 
     def toggle_filter(self):
         idx = self.filt_sel.currentIndex()
@@ -2222,7 +2233,6 @@ class SeismicPickerQT(QMainWindow):
             "pick_p": "Quick Pick P",
             "pick_s": "Quick Pick S",
             "phase_p": "Select P",
-            "phase_s": "Select S",
             "phase_rotate": "Toggle P/S",
             "toggle_filter": "Toggle Filter",
             "toggle_picks": "Toggle Picks",
@@ -2236,6 +2246,7 @@ class SeismicPickerQT(QMainWindow):
             "open_map": "Geographic Map",
             "open_header": "SAC Header",
             "open_wadati": "Wadati Analysis",
+            "spectrum_window": "Window Spectrum",
             "help_doc": "Documentation",
         }
         items = []
@@ -2924,6 +2935,8 @@ class SeismicPickerQT(QMainWindow):
         old_view_range = None
         if not reset_zoom and self.plots and self.view_wave.isChecked() and hasattr(self.plots[0], 'viewRange'):
             old_view_range = self.plots[0].viewRange()
+        self.cancel_spectrum_window_selection()
+        self._spec_window_marks = []  # the plots holding them are about to be destroyed
         self.win.clear()  # ty: ignore[unresolved-attribute]
         self.plots = []
         if not self.original_stream or not self.stations:
@@ -3051,6 +3064,7 @@ class SeismicPickerQT(QMainWindow):
                         p, tr, color, theo_arrs, old_view_range,
                         normalized=self.normalize.isChecked(),
                     )
+                    p.meta["proc_params"] = params
                 else:
                     # Spectrum view
                     spectrum_token = (id(tr.data), spectrum_processing_key)
@@ -3364,6 +3378,10 @@ class SeismicPickerQT(QMainWindow):
             self._plot_waveform(
                 p_filt, proc, color, theo_arrs, old_view_range, normalized=params["normalize"]
             )
+            p_raw.meta["proc_params"] = raw_params  # also the scalogram's (same dict)
+            p_raw.meta["panel"] = "Raw"
+            p_filt.meta["proc_params"] = params
+            p_filt.meta["panel"] = "Filtered"
             p_scalo.meta = p_raw.meta  # needed by _start_picking when clicking on the scalogram
             self._plot_scalogram(p_scalo, raw, duration, old_view_range, theo_arrs)
 
@@ -3521,14 +3539,250 @@ class SeismicPickerQT(QMainWindow):
             plot.addItem(pick_item)
             self.active_pick_items.append((plot, pick_item, center))
 
+    # ------------------------------------------------ window spectrum (plugin)
+    def start_spectrum_window_selection(self):
+        """Start the two-click selection of a window whose spectrum is shown by the plugin."""
+        if self._spec_sel is not None:  # second press of the shortcut: cancel
+            self.cancel_spectrum_window_selection()
+            return
+        if not self.original_stream:
+            QMessageBox.warning(self, "No Data Loaded", "Please load seismic waveforms first.")
+            return
+        if not self.view_wave.isChecked():
+            QMessageBox.information(
+                self, "Window Spectrum", "Switch to the Waveform view to select a time window."
+            )
+            return
+        if self.active_pick_items:
+            return
+        self._clear_spectrum_window_marks()
+        self._spec_sel = {"plot": None, "t0": None, "regions": []}
+        self.win.setCursor(Qt.CursorShape.CrossCursor)
+        self._show_spectrum_hint("Window spectrum: click the <b>start</b> of the window (Esc / right click: cancel)")
+
+    def cancel_spectrum_window_selection(self):
+        """Abort a window selection in progress (if any)."""
+        if self._spec_sel is None:
+            return
+        for plot, region, _offset in self._spec_sel["regions"]:
+            try:
+                plot.removeItem(region)
+            except Exception:  # noqa: BLE001, S110
+                pass
+        self._spec_sel = None
+        self.win.unsetCursor()
+        self._show_spectrum_hint(None)
+
+    def _show_spectrum_hint(self, html):
+        """Overlay hint on the plot area during the selection (None hides it)."""
+        label = getattr(self, "_spec_hint", None)
+        if html is None:
+            if label is not None:
+                label.hide()
+            return
+        if label is None:
+            label = QLabel(self.scroll)
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setStyleSheet(
+                "background-color: rgba(52, 152, 219, 220); color: white;"
+                "border-radius: 4px; padding: 4px 8px;"
+            )
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self._spec_hint = label
+        label.setText(html)
+        label.adjustSize()
+        label.move(12, 8)
+        label.raise_()
+        label.show()
+
+    def _clear_spectrum_window_marks(self):
+        """Remove the marks of the window shown in the spectrum dialog."""
+        for plot, region in getattr(self, "_spec_window_marks", []):
+            try:
+                plot.removeItem(region)
+            except Exception:  # noqa: BLE001, S110
+                pass
+        self._spec_window_marks = []
+
+    def _spectrum_selection_click(self, event):
+        sel = self._spec_sel
+        if event.button() == Qt.MouseButton.RightButton:
+            self.cancel_spectrum_window_selection()
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        scene_pos = event.scenePos()
+
+        if sel["plot"] is None:
+            target = next(
+                (p for p in self.plots
+                 if p.sceneBoundingRect().contains(scene_pos) and "proc_params" in getattr(p, "meta", {})),
+                None,
+            )
+            if target is None:
+                return
+            x = self._clamp_to_plot(target, target.vb.mapSceneToView(scene_pos).x())
+            sel["plot"], sel["t0"] = target, x
+            # Mirror the window on the components of the same station/event, as for picks
+            meta = target.meta
+            siblings = [target] + [
+                p for p in self.plots
+                if p is not target and getattr(p, "meta", {}).get("sta") == meta.get("sta")
+                and getattr(p, "meta", {}).get("event_key") == meta.get("event_key")
+                and getattr(p, "meta", {}).get("st") is not None
+            ]
+            for plot in siblings:
+                offset = float(meta["st"] - plot.meta["st"])
+                region = pg.LinearRegionItem(
+                    values=[x + offset, x + offset],
+                    brush=pg.mkBrush(52, 152, 219, 60),
+                    pen=pg.mkPen("#3498db", width=2),
+                    movable=False,
+                )
+                region.setZValue(10 if getattr(plot, "is_scalogram", False) else -5)
+                plot.addItem(region)
+                sel["regions"].append((plot, region, offset))
+            self._show_spectrum_hint(
+                "Window spectrum: click the <b>end</b> of the window (Esc / right click: cancel)"
+            )
+            return
+
+        target = sel["plot"]
+        x = self._clamp_to_plot(target, target.vb.mapSceneToView(scene_pos).x())
+        t0, t1 = sorted((sel["t0"], x))
+        delta = 1.0 / max(self._plot_sampling_rate(target), 1e-9)
+        if t1 - t0 < 4 * delta:
+            self._show_spectrum_hint(
+                "Window too short: click the <b>end</b> of the window again (Esc / right click: cancel)"
+            )
+            return
+        abs0, abs1 = target.meta["st"] + t0, target.meta["st"] + t1
+        regions = sel["regions"]
+        sel["regions"] = []  # kept on screen as the mark of the window shown in the dialog
+        self.cancel_spectrum_window_selection()
+        self._spec_window_marks = [(plot, region) for plot, region, _o in regions]
+        for _plot, region, offset in regions:
+            region.setRegion([t0 + offset, t1 + offset])
+        self._open_spectrum_window(target, abs0, abs1)
+
+    def _spectrum_selection_move(self, pos):
+        sel = self._spec_sel
+        target = sel["plot"]
+        if target is None:
+            return
+        x = self._clamp_to_plot(target, target.vb.mapSceneToView(pos).x())
+        lo, hi = sorted((sel["t0"], x))
+        for _plot, region, offset in sel["regions"]:
+            region.setRegion([lo + offset, hi + offset])
+
+    @staticmethod
+    def _clamp_to_plot(plot, x):
+        dur = plot.meta.get("dur")
+        x = max(0.0, float(x))
+        return min(x, float(dur)) if dur is not None else x
+
+    def _plot_sampling_rate(self, plot):
+        key = plot.meta.get("trace_key")
+        for tr in self.original_stream:
+            if self._trace_key(tr) == key:
+                return tr.stats.sampling_rate
+        return 100.0
+
+    def _spectrum_window_traces(self, target, abs0, abs1):
+        """Traces of the station/event of `target`, processed as its panel and cut to [abs0, abs1]."""
+        meta = target.meta
+        sta, event_key = meta["sta"], meta.get("event_key")
+        if self.view_mode.currentText() == "All Stations":
+            raw_st = Stream([tr for tr in self.original_stream if tr.stats.station == sta])
+        else:
+            raw_st = self._get_selected_station_stream(sta)
+        proc_st = self._get_preprocessed_stream(raw_st, meta["proc_params"])
+        out = []
+        for tr in proc_st:
+            if event_key is not None and self._trace_event_key_lookup.get(self._trace_key(tr)) != event_key:
+                continue
+            if tr.stats.starttime > abs1 or tr.stats.endtime < abs0:
+                continue
+            cut = tr.slice(abs0, abs1).copy()
+            if cut.stats.npts >= 2:
+                out.append(cut)
+        return out
+
+    @staticmethod
+    def _describe_processing(params, panel=None):
+        steps = []
+        if params.get("demean"):
+            steps.append("demean")
+        if params.get("detrend"):
+            steps.append("detrend")
+        f_type = params.get("filter_type") or "None"
+        if f_type != "None":
+            low, high = params.get("low_f", 1.0), params.get("high_f", 20.0)
+            if "BandPass" in f_type:
+                steps.append(f"band-pass {low:g}–{high:g} Hz")
+            elif "LowPass" in f_type:
+                steps.append(f"low-pass {high:g} Hz")
+            elif "HighPass" in f_type:
+                steps.append(f"high-pass {low:g} Hz")
+        if params.get("normalize"):
+            steps.append("normalized")
+        text = ", ".join(steps) if steps else "no processing"
+        return f"{panel} ({text})" if panel else text
+
+    def _open_spectrum_window(self, target, abs0, abs1):
+        """Open (or update) the window-spectrum plugin for the selected window."""
+        try:
+            traces = self._spectrum_window_traces(target, abs0, abs1)
+        except Exception as exc:
+            logger.exception("Error preparing the window spectrum")
+            QMessageBox.critical(self, "Window Spectrum", f"{type(exc).__name__}: {exc}")
+            self._clear_spectrum_window_marks()
+            return
+        if not traces:
+            QMessageBox.warning(self, "Window Spectrum", "No data in the selected window.")
+            self._clear_spectrum_window_marks()
+            return
+
+        try:
+            try:
+                from config.plugins.spectrum_window_plugin import SpectrumWindowDialog
+            except ImportError:
+                try:
+                    from plugins.spectrum_window_plugin import SpectrumWindowDialog  # ty: ignore[import-not-found]
+                except ImportError:
+                    from spectrum_window_plugin import SpectrumWindowDialog  # ty: ignore[import-not-found]
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Plugin Error", f"Failed to load Window Spectrum plugin:\n\n{e}")
+            self._clear_spectrum_window_marks()
+            return
+
+        panel = target.meta.get("panel")
+        info = {
+            "station": target.meta["sta"],
+            "start": abs0,
+            "end": abs1,
+            "source": self._describe_processing(target.meta["proc_params"], panel),
+        }
+        if self._spectrum_dialog is None:
+            self._spectrum_dialog = SpectrumWindowDialog(parent=self)
+            self._spectrum_dialog.finished.connect(lambda _r: self._clear_spectrum_window_marks())
+        self._spectrum_dialog.set_window(traces, channel=target.meta.get("cha"), info=info)
+        self._spectrum_dialog.show()
+        self._spectrum_dialog.raise_()
+        self._spectrum_dialog.activateWindow()
+
     def start_pick_from_shortcut(self, phase):
-        if not self.last_mouse_pos or not self.view_wave.isChecked() or self.active_pick_items:
+        if (not self.last_mouse_pos or not self.view_wave.isChecked() or self.active_pick_items
+                or self._spec_sel is not None):
             return
         self.ph_sel.setCurrentText(phase)
         self._start_picking(self.last_mouse_pos)
 
     def on_mouse_click_release(self, event):
         """Start or finalize a pick on mouse click."""
+        if self._spec_sel is not None:
+            self._spectrum_selection_click(event)
+            return
         if hasattr(self, "active_pick_items") and self.active_pick_items:
             # End picking
             first_pick_item = self.active_pick_items[0][1]
@@ -3577,6 +3831,9 @@ class SeismicPickerQT(QMainWindow):
     def on_mouse_move(self, pos):
         """Update uncertainty visual range based on vertical mouse movement."""
         self.last_mouse_pos = pos
+        if self._spec_sel is not None:
+            self._spectrum_selection_move(pos)
+            return
         if self.active_pick_items and self.pick_start_point and self._active_pick_target_plot:
             diff_y = abs(pos.y() - self.pick_start_point.y())
             view_range = self._active_pick_target_plot.viewRange()[0]

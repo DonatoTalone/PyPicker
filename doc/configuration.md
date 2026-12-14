@@ -48,7 +48,6 @@ The [`config.json`](../config/config.json) file controls shortcuts, colors, and 
         "next_station": "D",
         "prev_station": "A",
         "phase_p": "P",
-        "phase_s": "S",
         "phase_custom": "C",
         "phase_rotate": "Q",
         "reset_view": "R",
@@ -59,7 +58,8 @@ The [`config.json`](../config/config.json) file controls shortcuts, colors, and 
         "pick_s": "2",
         "localize": "L",
         "focmec": "K",
-        "open_map": "M"
+        "open_map": "M",
+        "spectrum_window": "S"
     },
     "colors": {
         "Z": "#e74c3c",

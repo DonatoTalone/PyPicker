@@ -15,25 +15,21 @@ if _plugins_dir not in sys.path:
 
 # pyrefly: ignore[missing-import]
 from hypo71py import SINGLE, CrustalVelocityModel, PhasePick, Station  # ty: ignore[import-not-found]
+# pyrefly: ignore[missing-import]
+from hypo71py.core.single import CALC_EPICENTRAL_XY_OFFSET  # ty: ignore[import-not-found]
+# pyrefly: ignore[missing-import]
+from hypo71py.core.trvdrv import TRVDRV  # ty: ignore[import-not-found]
 
 
-def extract_stations_and_picks(stream, picks):
+def extract_station_metadata(stream):
     """
-    Extract station metadata and phase picks for hypo71py.
-
-    Parameters
-    ----------
-    stream : obspy.Stream
-        Stream with SAC headers (containing stla, stlo, stel).
-    picks : list of dict
-        PyPicker pick records with keys: sta, phase, abs_t, uncertainty, etc.
+    Build hypo71py Station objects from the SAC headers of a stream.
 
     Returns
     -------
-    tuple (stations, pick_dict, missing_stations)
-        stations : list of Station
-        pick_dict : dict of {sta: {phase: PhasePick}}
-        missing_stations : list of station codes missing coordinates
+    dict of {sta: Station}
+        One entry per station code with valid coordinates (stla, stlo);
+        elevation (stel, m) is converted to km, missing elevation is 0.
     """
     station_meta = {}
     for tr in stream:
@@ -56,6 +52,28 @@ def extract_stations_and_picks(stream, picks):
                 elevation=float(elev_km),
                 depth=0.0,
             )
+    return station_meta
+
+
+def extract_stations_and_picks(stream, picks):
+    """
+    Extract station metadata and phase picks for hypo71py.
+
+    Parameters
+    ----------
+    stream : obspy.Stream
+        Stream with SAC headers (containing stla, stlo, stel).
+    picks : list of dict
+        PyPicker pick records with keys: sta, phase, abs_t, uncertainty, etc.
+
+    Returns
+    -------
+    tuple (stations, pick_dict, missing_stations)
+        stations : list of Station
+        pick_dict : dict of {sta: {phase: PhasePick}}
+        missing_stations : list of station codes missing coordinates
+    """
+    station_meta = extract_station_metadata(stream)
 
     pick_dict = {}
     missing_stations = set()
@@ -267,12 +285,8 @@ def run_hypo71_localization(
     try:
         import picker_utils_qt as _utils
         residuals_stats = _utils.calculate_residual_statistics(residuals)
-    except Exception:
-        try:
-            import config.picker_utils_qt as _utils
-            residuals_stats = _utils.calculate_residual_statistics(residuals)
-        except Exception:
-            pass
+    except Exception:  # noqa: BLE001, S110
+        pass
 
     return {
         "latitude": float(lat),
@@ -290,5 +304,77 @@ def run_hypo71_localization(
         "residuals_stats": residuals_stats,
         "missing_stations": missing_stations,
         "velocity_model_name": getattr(vmod, "name", "1D Model"),
+        # Model actually used by the solver: theoretical arrivals must be
+        # computed with it, even if velocity_model.json is edited later.
+        "velocity_model": vmod,
     }
+
+
+def compute_theoretical_arrivals(stream, hypocenter, velocity_model=None, stations=None):
+    """
+    Compute theoretical P and S arrival times with the HYPO71 forward model.
+
+    Uses exactly the same travel-time computation as the SINGLE solver
+    (flat-layered model, Richter epicentral distance, absolute station
+    elevation), so that  observed pick - theoretical arrival  equals the
+    HYPO71 residual of that phase.
+
+    Parameters
+    ----------
+    stream : obspy.Stream
+        Stream with station coordinates in SAC headers (stla, stlo, stel).
+    hypocenter : dict
+        Result of :func:`run_hypo71_localization` (latitude, longitude,
+        depth_km, origin_time; optional velocity_model and residuals).
+    velocity_model : dict or CrustalVelocityModel or None
+        Overrides the model stored in ``hypocenter``; if both are missing,
+        velocity_model.json is loaded.
+    stations : iterable of str or None
+        Restrict the computation to these station codes.
+
+    Returns
+    -------
+    dict of {sta: {"P": UTCDateTime, "S": UTCDateTime}}
+    """
+    vmod = velocity_model if velocity_model is not None else hypocenter.get("velocity_model")
+    if isinstance(vmod, dict):
+        vmod = build_crustal_velocity_model(vmod)
+    elif not isinstance(vmod, CrustalVelocityModel):
+        import picker_utils_qt as utils
+        vmod = build_crustal_velocity_model(utils.load_velocity_model())
+
+    station_meta = extract_station_metadata(stream)
+    if stations is not None:
+        wanted = set(stations)
+        station_meta = {k: v for k, v in station_meta.items() if k in wanted}
+    if not station_meta:
+        return {}
+
+    codes = list(station_meta)
+    lon = np.array([station_meta[c].lon for c in codes], dtype=float)
+    lat = np.array([station_meta[c].lat for c in codes], dtype=float)
+    elev = np.array([station_meta[c].elevation for c in codes], dtype=float)
+
+    lonep = float(hypocenter["longitude"])
+    latep = float(hypocenter["latitude"])
+    depth = float(hypocenter["depth_km"])
+    origin_time = UTCDateTime(hypocenter["origin_time"])
+
+    # Same geometry as SINGLE: Richter distance, ELEV = -station elevation
+    dx, dy = CALC_EPICENTRAL_XY_OFFSET(lonep, latep, lon, lat)
+    delta = np.sqrt(dx * dx + dy * dy) + 0.000001
+
+    n = len(codes)
+    delta2 = np.concatenate([delta, delta])
+    elev2 = np.concatenate([-elev, -elev])
+    vidxs = np.concatenate([np.zeros(n, dtype=int), np.ones(n, dtype=int)])
+    t, _x, _ain = TRVDRV(vmod, depth, delta2, elev2, vidxs)
+
+    arrivals = {}
+    for i, code in enumerate(codes):
+        arrivals[code] = {
+            "P": origin_time + float(t[i]),
+            "S": origin_time + float(t[n + i]),
+        }
+    return arrivals
 

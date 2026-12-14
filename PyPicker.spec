@@ -161,7 +161,7 @@ exe = EXE(
 )
 
 if sys.platform == 'darwin':
-    app_version = '3.0.1'
+    app_version = '3.1.1'
     try:
         with open('picker_utils_qt.py', 'r', encoding='utf-8') as f:
             for line in f:

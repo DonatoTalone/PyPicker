@@ -97,11 +97,11 @@ The velocity structure is defined in [`config/velocity_model.json`](../config/ve
 | **2 (Lower Crust)** | 26.9 | 11.1 | 6.50 | 3.75 |
 | **Halfspace (Mantle)** | – | 38.0 | 8.05 | 4.65 |
 
-### Shared Coherence with ObsPy TauP
-A distinctive feature of PyPicker is **strict kinematic coherence**:
-- `hypo71_plugin.py` converts `velocity_model.json` into a `CrustalVelocityModel` object for the flat-layer HYPO71 inversion.
-- `picker_utils_qt.get_or_create_taup_model()` dynamically compiles the exact same layer specification into an ObsPy TauP model cached at `~/.config/PyPicker/cache/velocity_model.npz`.
-- Consequently, theoretical arrival curves plotted on seismograms match the travel times computed by the hypocenter locator with 100% precision.
+### Theoretical Arrivals and Residuals
+Theoretical P/S arrival lines plotted on the seismograms are kept **consistent with the HYPO71 residuals**:
+- After a location (or **Apply to In-Memory Traces**), the theoretical arrivals of every station whose SAC headers carry that hypocenter are computed with the **same forward model used by the HYPO71 solver** (`hypo71_plugin.compute_theoretical_arrivals`): flat-layer `CrustalVelocityModel`, Richter epicentral distance and absolute station elevation (`stel`). Therefore *pick − theoretical arrival* equals the HYPO71 residual of that phase.
+- **Fallback — ObsPy TauP:** when HYPO71 has not been run in the current session (e.g. the location was read from the SAC headers of previously saved files), or its computation fails, theoretical arrivals are computed with `picker_utils_qt.get_or_create_taup_model()`, which compiles the same `velocity_model.json` into a TauP model cached at `~/.config/PyPicker/cache/velocity_model.npz`. TauP uses a spherical Earth, spherical distances and ignores station elevation, so its arrivals may differ from the HYPO71 residuals by a few tenths of a second (mostly at high-elevation stations).
+- The TauP model is rebuilt automatically when `velocity_model.json` changes, and its in-memory cache is cleared after each location and on **Reload model**.
 
 ---
 

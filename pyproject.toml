@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pypicker"
-version = "3.0.1"
+version = "3.1.1"
 description = "A Python desktop application for seismic waveform visualization, frequency and time-frequency analysis, and manual arrival picking"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,7 +46,6 @@ py-modules = ["seismic_picker_qt", "picker_utils_qt"]
 packages = {find = {where = ["."], include = ["config*", "doc*"]}}
 
 [tool.setuptools.package-data]
-"*" = ["picker_utils_qt.py"]
 "config" = ["*"]
 "config.plugins" = ["*"]
 "config.plugins.hypo71py" = ["*"]

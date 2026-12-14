@@ -32,10 +32,7 @@ from PyQt6.QtWidgets import (
 try:
     import picker_utils_qt as utils
 except ImportError:
-    try:
-        import config.picker_utils_qt as utils
-    except ImportError:
-        utils = None
+    utils = None
 
 
 logger = logging.getLogger(__name__)

@@ -1,4 +1,5 @@
 import csv  # noqa: EXE002
+import hashlib
 import json
 import os
 import shutil
@@ -15,7 +16,7 @@ from obspy.taup import TauPyModel
 from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtGui import QIcon
 
-__version__ = "3.1.0"
+__version__ = "3.1.1"
 
 APP_CONFIG_FOLDER = "PyPicker"
 
@@ -413,42 +414,108 @@ def get_app_logo_path(theme="dark"):
     return icon_dir / "PyPicker_logo_dark.png"
 
 
+SYNC_MANIFEST_NAME = ".sync_manifest.json"
+
+
+def _is_managed_code_file(rel_path):
+    """
+    True for application code that must follow the installed version
+    (plugins and the reference picker_utils_qt.py); False for user data
+    (config.json, velocity_model.json, station inventories, ...).
+    """
+    parts = Path(rel_path).parts
+    return bool(parts) and (parts[0] == "plugins" or rel_path == "picker_utils_qt.py")
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bundled_utils_path():
+    """Locate the picker_utils_qt.py distributed with the application."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cand = Path(meipass) / "picker_utils_qt.py"
+            if cand.exists():
+                return cand
+    return Path(__file__).resolve()
+
+
+def _iter_bundled_config_files(src_config_dir):
+    """Yield (relative posix path, source path) of the files to synchronize."""
+    if src_config_dir.exists():
+        for item in sorted(src_config_dir.rglob("*")):
+            rel = item.relative_to(src_config_dir)
+            if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+                continue
+            if item.is_file():
+                yield rel.as_posix(), item
+    src_utils = _bundled_utils_path()
+    if src_utils.is_file():
+        yield "picker_utils_qt.py", src_utils
+
+
 def sync_configuration(overwrite=False):
     """
-    Synchronize the entire default config/ folder structure
-    (config.json, velocity_model.json, plugins/, picker_utils_qt.py)
-    into the user configuration directory (~/.config/PyPicker/).
-    Existing user files are preserved unless overwrite is True.
+    Synchronize the default config/ folder (config.json, velocity_model.json,
+    plugins/) and picker_utils_qt.py into the user configuration directory
+    (~/.config/PyPicker/).
+
+    - User data files (config.json, velocity_model.json, ...) are copied only
+      if missing: user edits are preserved.
+    - Application code (plugins/ and picker_utils_qt.py) is updated whenever
+      the installed version ships a different file. A manifest
+      (.sync_manifest.json) stores the hash of the version last installed:
+      a user copy modified locally is saved as '<name>.<timestamp>.bak'
+      before being replaced.
+    - overwrite=True replaces every file (reset to defaults).
     """
     user_config_dir = get_config_dir()
     src_config_dir = get_default_config_dir()
+    manifest_path = user_config_dir / SYNC_MANIFEST_NAME
 
     try:
         user_config_dir.mkdir(parents=True, exist_ok=True)
-        if src_config_dir.exists():
-            for item in src_config_dir.rglob("*"):
-                if item.name.startswith(".") or "__pycache__" in item.parts:
-                    continue
-                rel_path = item.relative_to(src_config_dir)
-                target = user_config_dir / rel_path
-                if item.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                elif item.is_file():  # noqa: SIM102
-                    if not target.exists() or overwrite:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(item, target)
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                manifest = {}
+        except (OSError, ValueError):
+            manifest = {}
+        new_manifest = dict(manifest)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
-        user_utils = get_user_utils_path()
-        if not user_utils.exists() or overwrite:
-            src_utils = Path(__file__).resolve()
-            if getattr(sys, "frozen", False):
-                meipass = getattr(sys, "_MEIPASS", None)
-                if meipass:
-                    cand = Path(meipass) / "picker_utils_qt.py"
-                    if cand.exists():
-                        src_utils = cand
-            if src_utils.exists() and src_utils.is_file():
-                shutil.copy2(src_utils, user_utils)
+        for rel, src in _iter_bundled_config_files(src_config_dir):
+            target = user_config_dir / rel
+            if src.resolve() == target.resolve():
+                continue
+            managed = _is_managed_code_file(rel)
+            try:
+                if not target.exists() or overwrite:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, target)
+                elif managed:
+                    src_hash = _file_sha256(src)
+                    dst_hash = _file_sha256(target)
+                    if dst_hash != src_hash:
+                        if manifest.get(rel) != dst_hash:
+                            # Modified locally (or installed before the manifest existed)
+                            backup = target.with_name(f"{target.name}.{stamp}.bak")
+                            shutil.copy2(target, backup)
+                            print(f"PyPicker: updated {rel} (previous copy saved as {backup.name})")
+                        shutil.copy2(src, target)
+                if managed:
+                    new_manifest[rel] = _file_sha256(src)
+            except OSError as exc:
+                print(f"Warning: Could not sync {rel}: {exc}")
+
+        if new_manifest != manifest:
+            manifest_path.write_text(json.dumps(new_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     except OSError as exc:
         print(f"Warning: Could not sync configuration directory: {exc}")
@@ -1431,27 +1498,49 @@ def remove_pick_from_sac(stream, station, channel, phase_name):
 
 _TAUP_MODEL_CACHE = {}
 
+def clear_taup_model_cache():
+    """
+    Empty the in-memory cache of TauPyModel instances, so that the next
+    theoretical-arrival computation reloads the velocity model from disk.
+    """
+    _TAUP_MODEL_CACHE.clear()
+
+def _resolve_velocity_model_json(model_str):
+    """
+    Resolve the JSON velocity model file with the same precedence used by
+    load_velocity_model() (and therefore by the HYPO71 plugin): an explicit
+    existing path, then the user configuration file, then the bundled default.
+    The bare default name is never resolved against the current directory.
+    """
+    json_path = Path(model_str)
+    if model_str != "velocity_model.json" and json_path.is_file():
+        return json_path
+    user_cand = get_velocity_model_path()
+    if user_cand.is_file():
+        return user_cand
+    default_cand = get_default_velocity_model_path()
+    if default_cand and default_cand.is_file():
+        return default_cand
+    return json_path
+
 def get_or_create_taup_model(model_name="velocity_model.json"):
     """
     Get or compile a TauPyModel instance.
     Supports standard ObsPy models (iasp91, ak135, etc.) or a custom 1D velocity
     model defined in a JSON file (e.g. velocity_model.json).
+    Cached JSON models are rebuilt automatically when the file changes.
     """
-    global _TAUP_MODEL_CACHE  # noqa: PLW0602
-    if model_name in _TAUP_MODEL_CACHE:
-        return _TAUP_MODEL_CACHE[model_name]
-
     model_str = str(model_name)
-    if model_str.endswith(".json") or model_str == "velocity_model.json":
-        json_path = Path(model_str)
-        if not json_path.is_file():
-            user_cand = get_velocity_model_path()
-            if user_cand.is_file():
-                json_path = user_cand
-            else:
-                default_cand = get_default_velocity_model_path()
-                if default_cand and default_cand.is_file():
-                    json_path = default_cand
+    if model_str.endswith(".json"):
+        json_path = _resolve_velocity_model_json(model_str)
+        cache_key = None
+        if json_path.is_file():
+            cache_key = (str(json_path.resolve()), json_path.stat().st_mtime_ns)
+            if cache_key in _TAUP_MODEL_CACHE:
+                return _TAUP_MODEL_CACHE[cache_key]
+            # Drop stale entries of the same file (model edited on disk)
+            for key in [k for k in _TAUP_MODEL_CACHE if isinstance(k, tuple) and k[0] == cache_key[0]]:
+                del _TAUP_MODEL_CACHE[key]
 
         if json_path.is_file():
             try:
@@ -1489,14 +1578,16 @@ def get_or_create_taup_model(model_name="velocity_model.json"):
                     build_taup_model(str(tvel_path), output_folder=str(cache_dir))
 
                 model = TauPyModel(model=str(npz_path))
-                _TAUP_MODEL_CACHE[model_name] = model
+                _TAUP_MODEL_CACHE[cache_key] = model
                 return model
             except Exception as e:  # noqa: BLE001
                 print(f"Warning: Failed to build/load TauPyModel from {json_path}: {e}. Falling back to iasp91.")
                 model = TauPyModel(model="iasp91")
-                _TAUP_MODEL_CACHE[model_name] = model
+                _TAUP_MODEL_CACHE[cache_key] = model
                 return model
 
+    if model_name in _TAUP_MODEL_CACHE:
+        return _TAUP_MODEL_CACHE[model_name]
     model = TauPyModel(model=model_name)
     _TAUP_MODEL_CACHE[model_name] = model
     return model

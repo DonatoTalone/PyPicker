@@ -12,9 +12,10 @@ In the repository or application bundle, defaults are stored in the [`config/`](
 config/
 ├── config.json              Default user preferences
 ├── velocity_model.json      1D crustal velocity model (Hypo71 and TauP)
-├── picker_utils_qt.py       Reference routines for user extensions
 └── plugins/                 Integrated third-party plugins (e.g. hypo71py)
 ```
+
+The single `picker_utils_qt.py` (repository root / application bundle) is also copied to the user configuration directory as a reference for user extensions.
 
 ### User Configuration Directory Location
 
@@ -30,7 +31,8 @@ Typical operating system locations:
 
 ### Non-Destructive Merging
 
-- Existing files in your user configuration directory are **never overwritten** automatically on subsequent launches.
+- **User data** (`config.json`, `velocity_model.json`, station inventories) is copied only when missing: your edits are **never overwritten** automatically on subsequent launches.
+- **Application code** (`plugins/` and the reference `picker_utils_qt.py`) follows the installed version: at startup, every file that differs from the one shipped with the running PyPicker is updated. The hash of the version last installed is stored in `.sync_manifest.json`; if a copy was modified locally, it is saved as `<name>.<timestamp>.bak` before being replaced. Your own additional plugins (files not shipped with PyPicker) are never touched.
 - When new settings or keys are introduced in updates, PyPicker merges user settings with distributed defaults in memory. Missing keys fall back to defaults, while your customized keys take precedence.
 - You can access this folder at any time by clicking **Open Configuration** in the right sidebar or selecting **Plugins → Open Plugins Folder** from the top menu bar.
 

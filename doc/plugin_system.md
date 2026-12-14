@@ -13,7 +13,6 @@ PyPicker/
 └── config/
     ├── config.json              # Main preferences & shortcut mappings
     ├── velocity_model.json      # 1D crustal velocity model
-    ├── picker_utils_qt.py       # Shared utility module
     └── plugins/                 # Bundled plugin scripts and packages
         ├── hypo71_plugin.py     # Hypo71 wrapper & dialog logic
         ├── hypo71py/            # Pure-Python HYPO71 solver package
@@ -23,7 +22,7 @@ PyPicker/
 ```
 
 ### User Configuration Directory
-On first launch, the contents of `config/plugins/` are automatically synchronized to the persistent user configuration directory:
+At every launch, the contents of `config/plugins/` are synchronized to the persistent user configuration directory (copied on first launch, updated whenever a new PyPicker version ships different plugin files; a locally modified copy is backed up as `<name>.<timestamp>.bak` before being replaced, see [Configuration](./configuration.md)):
 - **Linux**: `~/.config/PyPicker/plugins/`
 - **Windows**: `%LOCALAPPDATA%\PyPicker\plugins\`
 - **macOS**: `~/Library/Preferences/PyPicker/plugins/`

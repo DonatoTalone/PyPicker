@@ -34,10 +34,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-try:
-    import picker_utils_qt as utils
-except ImportError:
-    import config.picker_utils_qt as utils
+import picker_utils_qt as utils
 
 logger = logging.getLogger(__name__)
 

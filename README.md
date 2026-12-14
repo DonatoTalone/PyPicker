@@ -121,7 +121,6 @@ picker_utils_qt.py         Configuration syncing, preprocessing, and pick I/O
 config/                    Configuration templates, velocity models, and plugins
 ├── config.json            Default user preferences
 ├── velocity_model.json    Default 1D crustal velocity model (Hypo71 + TauP)
-├── picker_utils_qt.py     Reference copy of utilities
 └── plugins/               Integrated plugins (hypo71py, focmecpy, map)
 doc/                       Comprehensive project documentation
 examples/                  Example waveform datasets (Campi Flegrei, USGS Japan)

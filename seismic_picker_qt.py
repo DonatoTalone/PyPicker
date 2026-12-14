@@ -1,4 +1,6 @@
-import logging  # noqa: EXE002
+import importlib  # noqa: EXE002
+import importlib.util
+import logging
 import os
 import re
 import sys
@@ -157,7 +159,7 @@ except Exception:  # noqa: BLE001, S110
 
 logger = logging.getLogger(__name__)
 
-__version__ = "3.0.1"
+__version__ = "3.1.1"
 
 
 import numpy as np
@@ -215,6 +217,37 @@ from PyQt6.QtWidgets import (
 )
 
 import picker_utils_qt as utils
+
+
+def _import_hypo71_plugin(required_attr="compute_theoretical_arrivals"):
+    """
+    Import the HYPO71 plugin module providing `required_attr`.
+
+    The user copy (~/.config/PyPicker/plugins) has precedence; if it is an
+    older version lacking `required_attr`, the plugin bundled with the
+    application is loaded instead.
+    """
+    last_exc = None
+    for name in ("hypo71_plugin", "config.plugins.hypo71_plugin", "plugins.hypo71_plugin"):
+        try:
+            mod = importlib.import_module(name)
+        except ImportError as exc:
+            last_exc = exc
+            continue
+        if hasattr(mod, required_attr):
+            return mod
+        last_exc = ImportError(f"{mod.__file__} has no '{required_attr}' (outdated user copy?)")
+
+    bundled = utils.get_default_plugins_dir() / "hypo71_plugin.py"
+    if bundled.is_file():
+        spec = importlib.util.spec_from_file_location("_pypicker_bundled_hypo71_plugin", bundled)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if hasattr(mod, required_attr):
+                logger.info(f"Using bundled HYPO71 plugin {bundled} (user copy is outdated)")
+                return mod
+    raise ImportError(f"Could not import hypo71_plugin: {last_exc}")
 
 P_COLOR_PALETTE = [
     "#2ecc71",
@@ -589,6 +622,11 @@ class Hypo71Dialog(QDialog):
             self.parent.open_velocity_model_file()  # ty: ignore[unresolved-attribute]
 
     def on_reload_model(self):
+        utils.clear_taup_model_cache()
+        if self.parent:
+            self.parent._theo_cache = None  # ty: ignore[invalid-assignment]
+            if hasattr(self.parent, "update_pick_overlays"):
+                self.parent.update_pick_overlays()  # ty: ignore[call-non-callable]
         try:
             vmod = utils.load_velocity_model()
             name = vmod.get("name", "1D Model")
@@ -789,6 +827,11 @@ class Hypo71Dialog(QDialog):
                     self.parent.sort_sel.setCurrentText("By Distance")  # ty: ignore[unresolved-attribute]
                     self.parent.sort_sel.blockSignals(False)  # ty: ignore[unresolved-attribute]
 
+                # Theoretical arrivals of these traces are computed with the HYPO71
+                # forward model (pick - theoretical == HYPO71 residual)
+                self.parent._hypo71_location = res  # ty: ignore[invalid-assignment]
+                utils.clear_taup_model_cache()
+
                 if hasattr(self.parent, "show_theo") and not self.parent.show_theo.isChecked():  # ty: ignore[unresolved-attribute]
                     self.parent.show_theo.setChecked(True)  # ty: ignore[unresolved-attribute]
 
@@ -926,6 +969,11 @@ class Hypo71Dialog(QDialog):
                         sac["az"] = float(az)
                         sac["baz"] = float(baz)
                         sac["gcarc"] = float(utils.locations2degrees(float(evla), float(evlo), float(stla), float(stlo)))
+
+            # Theoretical arrivals of these traces are computed with the HYPO71
+            # forward model (pick - theoretical == HYPO71 residual)
+            self.parent._hypo71_location = self.results  # ty: ignore[invalid-assignment]
+            utils.clear_taup_model_cache()
 
             if hasattr(self.parent, "show_theo") and not self.parent.show_theo.isChecked():  # ty: ignore[unresolved-attribute]
                 self.parent.show_theo.setChecked(True)  # ty: ignore[unresolved-attribute]
@@ -1273,6 +1321,7 @@ class SeismicPickerQT(QMainWindow):
         self._scalo_cache = {}
         self._proc_cache = {}
         self._theo_cache = None
+        self._hypo71_location = None
         self._station_event_cache = {}
         self._station_order_cache = {}
         self._trace_event_key_lookup = {}
@@ -1728,20 +1777,69 @@ class SeismicPickerQT(QMainWindow):
     def _on_theo_changed(self):
         self.update_pick_overlays()
 
+    @staticmethod
+    def _trace_matches_location(tr, loc, tol_deg=1e-4, tol_km=0.01, tol_s=0.005):
+        """True if the SAC headers of `tr` carry the hypocenter `loc` (HYPO71 result)."""
+        sac = getattr(tr.stats, "sac", None)
+        if not sac:
+            return False
+        try:
+            vals = [sac.get(k) for k in ("evla", "evlo", "evdp", "o")]
+            if any(v is None or v == -12345.0 for v in vals):
+                return False
+            b = sac.get("b", 0.0)
+            b = 0.0 if b is None or b == -12345.0 else float(b)
+            origin = tr.stats.starttime - b + float(sac["o"])
+            evdp = float(sac["evdp"])
+            if evdp > 800.0:
+                evdp /= 1000.0
+            return (
+                abs(float(sac["evla"]) - float(loc["latitude"])) <= tol_deg
+                and abs(float(sac["evlo"]) - float(loc["longitude"])) <= tol_deg
+                and abs(evdp - float(loc["depth_km"])) <= tol_km
+                and abs(origin - UTCDateTime(loc["origin_time"])) <= tol_s
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def _get_theoretical_arrivals(self):
-        """Get theoretical arrivals for current stream, using cache when possible."""
-        if not self.show_theo.isChecked():
-            return {}
-        model_name = self.config.get("defaults", {}).get("velocity_model", "")
-        if not model_name or not self.original_stream:
+        """
+        Get theoretical arrivals for current stream, using cache when possible.
+
+        Stations whose SAC headers carry the HYPO71 location applied in this
+        session use the HYPO71 forward model, so that pick - theoretical arrival
+        equals the HYPO71 residual. The other stations, or all of them when
+        HYPO71 was not run or fails, fall back to TauP with the location
+        written in the SAC headers.
+        """
+        if not self.show_theo.isChecked() or not self.original_stream:
             return {}
         if self._theo_cache is not None:
             return self._theo_cache
-        try:
-            self._theo_cache = utils.calculate_theoretical_arrivals(self.original_stream, model_name=model_name)
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"Error calculating theoretical arrivals: {e}")
-            self._theo_cache = {}
+
+        arrivals = {}
+        loc = self._hypo71_location
+        if loc:
+            stations = {tr.stats.station for tr in self.original_stream if self._trace_matches_location(tr, loc)}
+            if stations:
+                try:
+                    plugin = _import_hypo71_plugin()
+                    arrivals = plugin.compute_theoretical_arrivals(self.original_stream, loc, stations=stations)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"HYPO71 theoretical arrivals failed, falling back to TauP: {e}")
+                    arrivals = {}
+
+        model_name = self.config.get("defaults", {}).get("velocity_model", "")
+        remaining = Stream([tr for tr in self.original_stream if tr.stats.station not in arrivals])
+        if model_name and remaining:
+            try:
+                taup_arrs = utils.calculate_theoretical_arrivals(remaining, model_name=model_name)
+                for sta, sta_arrs in taup_arrs.items():
+                    arrivals.setdefault(sta, sta_arrs)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"Error calculating theoretical arrivals: {e}")
+
+        self._theo_cache = arrivals
         return self._theo_cache
 
     def _get_preprocessed_stream(self, raw_st, params):
@@ -2299,6 +2397,7 @@ class SeismicPickerQT(QMainWindow):
             if mode == "overwrite":
                 self._proc_cache.clear()
                 self._theo_cache = None
+                self._hypo71_location = None
                 self._scalo_cache.clear()
                 dedup_st = Stream()
                 seen_keys = set()
@@ -2371,6 +2470,7 @@ class SeismicPickerQT(QMainWindow):
             self.current_event_id = None
             self._proc_cache.clear()
             self._theo_cache = None
+            self._hypo71_location = None
             self._scalo_cache.clear()
             self._invalidate_stream_analysis_caches()
             self.sta_sel.clear()

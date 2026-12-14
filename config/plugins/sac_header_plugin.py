@@ -31,11 +31,8 @@ from PyQt6.QtWidgets import (
 
 try:
     import picker_utils_qt as utils
-except ImportError:
-    try:
-        import config.picker_utils_qt as utils
-    except ImportError:  # Allow the dialog to be used outside the full app.
-        utils = None
+except ImportError:  # Allow the dialog to be used outside the full app.
+    utils = None
 
 
 logger = logging.getLogger(__name__)

@@ -15,6 +15,9 @@ Thanks to ObsPy, PyPicker natively supports any waveform format ObsPy can read, 
 ### Loading Files
 1. Click **Open Waveforms** in the left sidebar or select **File → Open Waveforms...** (`Ctrl+O`).
 2. Select one or multiple waveform files.
+
+   Alternatively, drag one or more waveform files (or a folder: all the files it contains are read)
+   from the file manager and drop them anywhere on the main window.
 3. If an existing session is already open:
    - **Add to session**: Appends new traces to the current session (skipping identical duplicates).
    - **Overwrite**: Clears the current session and pick list, replacing it with the newly selected files.

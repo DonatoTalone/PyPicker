@@ -175,7 +175,7 @@ from obspy import Stream, UTCDateTime, read
 # ObsPy's UTCDateTime.__hash__ returns None, which in Python 3.12+ raises
 # "TypeError: __hash__ method should return an integer". Make it return a valid integer hash.
 UTCDateTime.__hash__ = lambda self: hash(getattr(self, "ns", int(self.timestamp * 1e9)))
-from PyQt6.QtCore import QRectF, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
     QColor,
     QDesktopServices,
@@ -1403,6 +1403,7 @@ class SeismicPickerQT(QMainWindow):
         self.last_mouse_pos = None    # Last mouse scene position
 
         self.init_ui()
+        self._install_drop_filters()
         self.setup_shortcuts()
         self.update_shortcuts_reminder()
         self.apply_theme(self.theme_sel.currentText())
@@ -2451,6 +2452,83 @@ class SeismicPickerQT(QMainWindow):
             "",
             "Waveforms (*.sac *.mseed *.miniseed *.dat);;All Files (*)",)
         if files:
+            self.load_files(files)
+
+    # --- Drag & drop of waveform files on the main window ---
+    @staticmethod
+    def _dropped_paths(mime):
+        """Local files carried by a drag (folders give their non-hidden files)."""
+        if mime is None or not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            p = Path(url.toLocalFile())
+            if p.is_dir():
+                paths.extend(str(c) for c in sorted(p.iterdir())
+                             if c.is_file() and not c.name.startswith("."))
+            elif p.is_file():
+                paths.append(str(p))
+        return paths
+
+    def _install_drop_filters(self):
+        """Let file drops reach the window from any child widget: widgets that accept
+        drops themselves (plot views, line edits, spin boxes, ...) would otherwise
+        take them. Text drags are left to the widgets."""
+        self.setAcceptDrops(True)
+        for w in self.findChildren(QWidget):
+            if w.acceptDrops():
+                w.installEventFilter(self)
+
+    def _handle_drop_event(self, event):
+        """Handle a drag/drop event; return True if it carried local files."""
+        etype = event.type()
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls() or not any(u.isLocalFile() for u in mime.urls()):
+            return False
+        if etype in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return True
+        if etype == QEvent.Type.Drop:
+            files = self._dropped_paths(mime)
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.activateWindow()
+            self.raise_()
+            # Leave the drag & drop loop before opening dialogs
+            QTimer.singleShot(0, lambda: self._load_dropped_files(files))
+            return True
+        return False
+
+    def _load_dropped_files(self, files):
+        if not files or not self.load_files(files):
+            QMessageBox.warning(self, "Open Waveforms",
+                                "No readable waveforms in the dropped files.")
+
+    def dragEnterEvent(self, event):
+        if not self._handle_drop_event(event):
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if not self._handle_drop_event(event):
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if not self._handle_drop_event(event):
+            super().dropEvent(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            if self._handle_drop_event(event):
+                return True
+        return super().eventFilter(obj, event)
+
+    def load_files(self, files):
+        """Read waveform files and add them to (or replace) the session.
+        Returns False if no file could be read."""
+        if files:
             new_st = Stream()
             for f in files:
                 try:
@@ -2463,12 +2541,12 @@ class SeismicPickerQT(QMainWindow):
                     continue
 
             if not new_st:
-                return
+                return False
             mode = "overwrite"
             if self.original_stream:
                 mode = self._ask_load_mode(len(new_st))
                 if mode is None:
-                    return
+                    return True
             if mode == "overwrite":
                 self._proc_cache.clear()
                 self._theo_cache = None
@@ -2490,7 +2568,7 @@ class SeismicPickerQT(QMainWindow):
                     self.sort_sel.setCurrentText("Alphabetical")
                     self.sort_sel.blockSignals(False)
                 self._setup_after_load()
-                return
+                return True
             known = {self._trace_key(tr) for tr in self.original_stream}
             to_add = Stream()
             for tr in new_st:
@@ -2503,7 +2581,7 @@ class SeismicPickerQT(QMainWindow):
                 QMessageBox.information(
                     self, "Open Waveforms", 
                     "All selected traces are already in the session.")
-                return
+                return True
             
             base = getattr(self, "base_stream", None)
             if not base:
@@ -2528,6 +2606,7 @@ class SeismicPickerQT(QMainWindow):
                 QMessageBox.information(
                     self, "Open Waveforms", 
                     f"{n_skipped} duplicate traces were skipped.")
+        return True
 
     def clear_all_data(self):
         if not self.original_stream:
